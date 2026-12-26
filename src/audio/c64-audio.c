@@ -14,6 +14,7 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-network.h"
 #include "c64-logging.h"
 #include "c64-audio.h"
+#include "c64-wifi-audio.h"
 #include "c64-types.h"
 #include "c64-protocol.h"
 #include "c64-ingest-filter.h"
@@ -23,12 +24,45 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-av-sync.h"
 #include "c64-source.h"
 
+struct c64_wifi_audio_target {
+    struct c64_source *context;
+    uint64_t packet_time;
+    bool from_handover;
+};
+
+// Queues sound of the Wi-Fi stream, which its receiver hands out as packets of
+// the wired stream with lost sound filled already.
+static void c64_audio_queue_wifi_packet(void *opaque, const uint8_t *packet, size_t size)
+{
+    const struct c64_wifi_audio_target *target = opaque;
+    (void)c64_network_fifo_push_tagged(&target->context->audio_fifo, packet, (uint16_t)size, target->packet_time,
+                                       target->from_handover, false);
+}
+
+static void c64_audio_take_wifi_packet(struct c64_source *context, struct c64_wifi_audio *audio, const uint8_t *packet,
+                                       size_t size)
+{
+    const uint64_t blocks_lost = audio->blocks_lost;
+    const enum c64_wifi_audio_result result = c64_wifi_audio_feed(audio, packet, size);
+    if (result == C64_WIFI_AUDIO_MALFORMED) {
+        os_atomic_inc_long(&context->wifi_malformed);
+    } else if (result == C64_WIFI_AUDIO_UNKNOWN_FORMAT && !context->wifi_sound_format_reported) {
+        context->wifi_sound_format_reported = true;
+        C64_LOG_WARNING("" AUDIO_LOG_PREFIX " The device sends a sound format over Wi-Fi that this version does not "
+                        "know; the sound stays silent. Update the plugin or connect the device over Ethernet");
+    }
+    os_atomic_set_long(&context->wifi_sound_blocks_lost, os_atomic_load_long(&context->wifi_sound_blocks_lost) +
+                                                             (long)(audio->blocks_lost - blocks_lost));
+}
+
 // Audio thread function
 void *audio_thread_func(void *data)
 {
     struct c64_source *context = data;
-    uint8_t packet[C64_AUDIO_PACKET_SIZE];
+    uint8_t packet[C64_WIFI_AUDIO_MAX_PACKET_SIZE];
     uint32_t wouldblock_spins = 0;
+    struct c64_wifi_audio *wifi_audio = NULL; // allocated by the first Wi-Fi packet
+    struct c64_wifi_audio_target wifi_target = {.context = context};
 
     C64_LOG_DEBUG("" AUDIO_LOG_PREFIX " Audio receiver thread started on port %u", context->audio_port);
 
@@ -96,7 +130,8 @@ void *audio_thread_func(void *data)
         // Stage-1: UDP ingest
         // Keep the socket receive path minimal to avoid receiver-side backpressure.
         // No parsing, no sorting, no per-packet logging, no blocking.
-        if (received != C64_AUDIO_PACKET_SIZE) {
+        const bool wifi = c64_audio_packet_is_wifi(context, &sender_addr);
+        if (!wifi && received != C64_AUDIO_PACKET_SIZE) {
             continue;
         }
 
@@ -114,6 +149,10 @@ void *audio_thread_func(void *data)
             continue;
         }
 
+        if (!c64_packet_on_active_link(context, wifi, from_handover)) {
+            continue;
+        }
+
         const uint64_t packet_time = os_gettime_ns();
         context->last_udp_packet_time = packet_time; // DEPRECATED - kept for compatibility
         context->last_audio_packet_time = packet_time;
@@ -125,10 +164,22 @@ void *audio_thread_func(void *data)
         os_atomic_set_long(&context->audio_bytes_received,
                            os_atomic_load_long(&context->audio_bytes_received) + (long)received);
 
+        if (wifi) {
+            if (!wifi_audio) {
+                wifi_audio = bmalloc(sizeof(*wifi_audio));
+                c64_wifi_audio_init(wifi_audio, c64_audio_queue_wifi_packet, &wifi_target);
+            }
+            wifi_target.packet_time = packet_time;
+            wifi_target.from_handover = from_handover;
+            c64_audio_take_wifi_packet(context, wifi_audio, packet, (size_t)received);
+            continue;
+        }
+
         (void)c64_network_fifo_push_tagged(&context->audio_fifo, packet, (uint16_t)received, packet_time, from_handover,
                                            false);
     }
 
+    bfree(wifi_audio);
     C64_LOG_DEBUG("" AUDIO_LOG_PREFIX " Audio thread stopped for C64 Stream source '%s'",
                   obs_source_get_name(context->source));
     return NULL;
@@ -375,6 +426,11 @@ void c64_process_audio_packet(struct c64_source *context, const uint8_t *audio_d
     if (action == C64_AUDIO_SEQ_DROP) {
         c64_audio_log_network_errors(context, false);
         return;
+    }
+
+    if (context->audio_packet_count == 0) {
+        packet_index += c64_first_index_on_wifi(context, timestamp_ns, context->audio_interval_ns);
+        context->audio_timeline.packet_index = packet_index;
     }
 
     if (action == C64_AUDIO_SEQ_RESYNC) {

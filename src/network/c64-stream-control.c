@@ -1,4 +1,5 @@
 #include "c64-stream-control.h"
+#include "c64-link-control.h"
 #include "c64-logging.h"
 #include "c64-protocol.h"
 #include "c64-rest-client.h"
@@ -14,12 +15,23 @@ bool c64_stream_control_should_fallback(c64_rest_outcome_t outcome)
     return outcome == C64_REST_NOT_SUPPORTED;
 }
 
+// A 404 means a device without this request, or firmware with the stream list
+// that cannot find this computer on its wired port. The latter must not send
+// later starts to the legacy protocol, which cannot tell the reason.
+static bool c64_stream_destination_unknown(struct c64_source *context, long status)
+{
+    c64_rest_stream_t streams[4];
+    size_t count = 0;
+    return status == 404 && c64_rest_stream_list(context->rest_client, streams, 4, &count, NULL, NULL);
+}
+
 bool c64_stream_control_to(struct c64_source *context, const char *host, uint32_t control_port, bool enable,
                            uint8_t stream_id, const char *destination)
 {
     if (!context || !host) {
         return false;
     }
+    context->ethernet_refused = false;
     // Receive-only sources deliberately have no remote device to control.
     if (!strcmp(host, "0.0.0.0")) {
         return true;
@@ -66,6 +78,14 @@ bool c64_stream_control_to(struct c64_source *context, const char *host, uint32_
                          enable ? "started" : "stopped");
             return true;
         }
+        if (enable) {
+            const bool destination_unknown = c64_stream_destination_unknown(context, status);
+            context->ethernet_refused = destination_unknown || outcome == C64_REST_SERVER_ERROR;
+            if (destination_unknown) {
+                C64_LOG_WARNING("" STREAM_CONTROL_LOG_PREFIX " The device cannot find this computer over Ethernet");
+                return false;
+            }
+        }
         if (transport == C64_STREAM_TRANSPORT_REST) {
             return false;
         }
@@ -106,5 +126,7 @@ bool c64_stream_control(struct c64_source *context, bool enable, uint8_t stream_
     if (!context) {
         return false;
     }
-    return c64_stream_control_to(context, context->ip_address, context->control_port, enable, stream_id, destination);
+    char host[64];
+    c64_link_control_host(context, host, sizeof(host));
+    return c64_stream_control_to(context, host, context->control_port, enable, stream_id, destination);
 }

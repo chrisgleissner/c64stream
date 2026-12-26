@@ -11,6 +11,7 @@
 #define C64_STOP_QUEUE_MAX 4
 #define C64_STOP_QUEUE_HOST_MAX 64
 #define C64_STOP_QUEUE_PASSWORD_MAX 256
+#define C64_STOP_QUEUE_DEST_MAX 80
 
 typedef struct {
     char host[C64_STOP_QUEUE_HOST_MAX];
@@ -18,6 +19,10 @@ typedef struct {
     char password[C64_STOP_QUEUE_PASSWORD_MAX];
     uint64_t rest_demoted_until_ns;
     uint32_t attempts;
+    char wifi_host[C64_STOP_QUEUE_HOST_MAX]; /* address to stop our Wi-Fi stream at, empty for none */
+    char wifi_video_dest[C64_STOP_QUEUE_DEST_MAX];
+    char wifi_audio_dest[C64_STOP_QUEUE_DEST_MAX];
+    bool wifi_only; /* no wired stream was started */
 } c64_stop_entry_t;
 
 typedef struct {
@@ -34,6 +39,10 @@ typedef struct {
  * empty host or the receive-only host 0.0.0.0, which have nothing to stop. */
 bool c64_stop_queue_add(c64_stop_queue_t *queue, const char *host, uint32_t control_port, const char *password,
                         uint64_t rest_demoted_until_ns, char *dropped_host, size_t dropped_host_size);
+/* Notes that the queued device sends a Wi-Fi stream to this source, and
+ * whether that is its only one. */
+void c64_stop_queue_set_wifi(c64_stop_queue_t *queue, const char *host, uint32_t control_port, const char *wifi_host,
+                             const char *video_dest, const char *audio_dest, bool wifi_only);
 /* Removes host:control_port from the queue, e.g. because the source switched
  * back to it and a stop arriving after the new start would end the stream. */
 bool c64_stop_queue_cancel(c64_stop_queue_t *queue, const char *host, uint32_t control_port);

@@ -32,9 +32,12 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-types.h"
 #include "c64-protocol.h"
 #include "c64-ingest-filter.h"
+#include "c64-link-control.h"
+#include "c64-wifi-video.h"
 #include "c64-record-network.h"
 #include "c64-protocol.h"
 #include "c64-record.h"
+#include "c64-record-video.h"
 #include "c64-source.h"
 #include "c64-av-sync.h"
 #include "c64-effect-afterglow.h"
@@ -427,7 +430,8 @@ __attribute__((target("avx2"))) static void c64_afterglow_avx2(uint32_t *acc, co
 #endif // C64_AFTERGLOW_MOVED
 
 // Forward declarations
-static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16_t frame_num);
+static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16_t frame_num, uint64_t arrival_ns);
+static void c64_record_wifi_repeats(struct c64_source *context, uint16_t frame_num);
 
 static const uint32_t *c64_get_afterglow_output_pixels(struct c64_source *context, const uint32_t *curr_pixels,
                                                        size_t pixel_count)
@@ -566,11 +570,13 @@ static bool c64_debug_frame_is_all_white_fast_probe(const uint32_t *pixels, uint
 // Direct frame rendering with row interpolation for missing packets
 void c64_render_frame_direct(struct c64_source *context, struct frame_assembly *frame, uint64_t timestamp_ns)
 {
+    c64_record_wifi_repeats(context, frame->frame_num);
+
     // First, assemble the frame with interpolation for missing rows
     c64_assemble_frame_with_interpolation(context, frame);
 
     // Generate monotonic synthetic timestamp based on a shared stream_start_ns and frame index.
-    uint64_t monotonic_timestamp = c64_calculate_ideal_timestamp(context, frame->frame_num);
+    uint64_t monotonic_timestamp = c64_calculate_ideal_timestamp(context, frame->frame_num, timestamp_ns);
     if (monotonic_timestamp == 0) {
         // If we cannot generate a synthetic timestamp yet, do not submit video with a zero timestamp.
         return;
@@ -848,6 +854,8 @@ void c64_process_video_statistics_batch(struct c64_source *context, uint64_t cur
         }
     }
 
+    c64_link_log_losses(context, packets_received);
+
     // Reset diagnostic counters and update timestamp
     context->frames_expected = 0;
     context->frames_captured = 0;
@@ -921,11 +929,83 @@ bool c64_try_add_packet_lockfree(struct frame_assembly *frame, uint16_t packet_i
     return true;
 }
 
+// Notes that a packet of the picture arrived, over either link.
+static void c64_video_note_received(struct c64_source *context, size_t received, uint64_t packet_time)
+{
+    // A valid packet proves that the selected interface can carry
+    // video; do not later auto-promote its discovered peer.
+    context->no_video_since_ns = 0;
+
+    context->last_udp_packet_time = packet_time; // DEPRECATED - kept for compatibility
+    context->last_video_packet_time = packet_time;
+
+    // Ensure shared synthetic start time is initialized on first packet receipt.
+    c64_try_init_stream_start_ns(context, packet_time, "video packet recv");
+
+    os_atomic_set_long(&context->video_packets_received, os_atomic_load_long(&context->video_packets_received) + 1);
+    os_atomic_set_long(&context->video_bytes_received,
+                       os_atomic_load_long(&context->video_bytes_received) + (long)received);
+}
+
+// Hands one wired-format packet to the processor thread.
+static void c64_video_queue_packet(struct c64_source *context, const uint8_t *packet, uint64_t packet_time,
+                                   const struct sockaddr_in *sender, bool from_handover)
+{
+    // The first packet from the selected device after a switch carries
+    // the palette cut-over: frames before it are the previous device's.
+    bool palette_cutover = false;
+    // Checked again here: a packet admitted from the previous device
+    // just before the switch armed the cut-over must not carry it.
+    if (!from_handover && os_atomic_load_bool(&context->palette_cutover_pending) &&
+        c64_packet_from_expected_peer(context, sender)) {
+        palette_cutover = !os_atomic_set_bool(&context->palette_cutover_marked, true);
+    }
+    if (!c64_network_fifo_push_tagged(&context->video_fifo, packet, C64_VIDEO_PACKET_SIZE, packet_time, from_handover,
+                                      palette_cutover) &&
+        palette_cutover) {
+        os_atomic_set_bool(&context->palette_cutover_marked, false); // dropped: mark the next one
+    }
+}
+
+// Takes one packet of the Wi-Fi stream. A picture that is complete goes on as
+// the packets of the wired stream, so everything behind works alike.
+static void c64_video_take_wifi_packet(struct c64_source *context, struct c64_wifi_video *video, const uint8_t *packet,
+                                       size_t received, const struct sockaddr_in *sender, bool from_handover)
+{
+    const uint64_t packet_time = os_gettime_ns();
+    const uint64_t packets_lost = video->packets_lost;
+    const uint64_t pictures_lost = video->pictures_lost;
+    const enum c64_wifi_video_result result = c64_wifi_video_feed(video, packet, received);
+    if (result == C64_WIFI_VIDEO_MALFORMED) {
+        os_atomic_inc_long(&context->wifi_malformed);
+        return;
+    }
+    if (os_atomic_load_long(&context->active_link) == C64_LINK_NONE) {
+        context->wifi_sender_ip = sender->sin_addr.s_addr; // receive-only source: tells its sound packets apart
+    }
+    c64_video_note_received(context, received, packet_time);
+    os_atomic_set_long(&context->wifi_video_packets_lost, os_atomic_load_long(&context->wifi_video_packets_lost) +
+                                                              (long)(video->packets_lost - packets_lost));
+    os_atomic_set_long(&context->wifi_pictures_lost, os_atomic_load_long(&context->wifi_pictures_lost) +
+                                                         (long)(video->pictures_lost - pictures_lost));
+    if (result != C64_WIFI_VIDEO_PICTURE) {
+        return;
+    }
+    uint8_t wired[C64_VIDEO_PACKET_SIZE];
+    const unsigned count = c64_wifi_video_packet_count(video);
+    for (unsigned i = 0; i < count; i++) {
+        if (c64_wifi_video_make_packet(video, i, wired, sizeof(wired))) {
+            c64_video_queue_packet(context, wired, packet_time, sender, from_handover);
+        }
+    }
+}
+
 // Video thread function
 void *c64_video_thread_func(void *data)
 {
     struct c64_source *context = data;
     uint32_t wouldblock_spins = 0;
+    struct c64_wifi_video *wifi_video = NULL; // allocated by the first Wi-Fi packet
 
     C64_LOG_DEBUG("" VIDEO_LOG_PREFIX " Video receiver thread started on port %u", context->video_port);
 
@@ -956,7 +1036,7 @@ void *c64_video_thread_func(void *data)
 #ifdef __linux__
 // Batch read optimization for Linux: receive up to 8 packets per syscall
 #define BATCH_SIZE 64
-    uint8_t packet_batch[BATCH_SIZE][C64_VIDEO_PACKET_SIZE];
+    uint8_t packet_batch[BATCH_SIZE][C64_WIFI_VIDEO_MAX_PACKET_SIZE];
     struct mmsghdr msgs[BATCH_SIZE];
     struct iovec iovs[BATCH_SIZE];
     struct sockaddr_in addrs[BATCH_SIZE];
@@ -964,7 +1044,7 @@ void *c64_video_thread_func(void *data)
     memset(msgs, 0, sizeof(msgs));
     for (int i = 0; i < BATCH_SIZE; i++) {
         iovs[i].iov_base = packet_batch[i];
-        iovs[i].iov_len = C64_VIDEO_PACKET_SIZE;
+        iovs[i].iov_len = C64_WIFI_VIDEO_MAX_PACKET_SIZE;
         msgs[i].msg_hdr.msg_iov = &iovs[i];
         msgs[i].msg_hdr.msg_iovlen = 1;
         msgs[i].msg_hdr.msg_name = &addrs[i];
@@ -985,7 +1065,7 @@ void *c64_video_thread_func(void *data)
         // Reset message headers to prevent size/address corruption/truncation across calls
         for (int i = 0; i < BATCH_SIZE; i++) {
             msgs[i].msg_hdr.msg_namelen = sizeof(struct sockaddr_in);
-            iovs[i].iov_len = C64_VIDEO_PACKET_SIZE;
+            iovs[i].iov_len = C64_WIFI_VIDEO_MAX_PACKET_SIZE;
         }
 
         // Linux: batch read with recvmmsg (reduces syscall overhead)
@@ -1043,7 +1123,7 @@ void *c64_video_thread_func(void *data)
             }
 #else
         // Non-Linux: fallback to single recvfrom
-        uint8_t packet[C64_VIDEO_PACKET_SIZE];
+        uint8_t packet[C64_WIFI_VIDEO_MAX_PACKET_SIZE];
         struct sockaddr_in sender_addr;
         socklen_t sender_len = sizeof(sender_addr);
 
@@ -1163,6 +1243,22 @@ void *c64_video_thread_func(void *data)
                 }
             }
 
+            // The last packet of a Wi-Fi picture can have the size of a wired
+            // packet, so the encoding decides.
+            const bool wifi = received > 0 && c64_wifi_video_is_packet(packet, (size_t)received);
+            if ((wifi || received == C64_VIDEO_PACKET_SIZE) &&
+                !c64_packet_on_active_link(context, wifi, from_handover)) {
+                continue;
+            }
+            if (wifi) {
+                if (!wifi_video) {
+                    wifi_video = bmalloc(sizeof(*wifi_video));
+                    c64_wifi_video_init(wifi_video);
+                }
+                c64_video_take_wifi_packet(context, wifi_video, packet, (size_t)received, packet_sender, from_handover);
+                continue;
+            }
+
             if (received != C64_VIDEO_PACKET_SIZE) {
                 if (received > 0) {
                     os_atomic_inc_long(&context->debug_packets_dropped_size);
@@ -1170,36 +1266,9 @@ void *c64_video_thread_func(void *data)
                 continue;
             }
 
-            // A valid packet proves that the selected interface can carry
-            // video; do not later auto-promote its discovered peer.
-            context->no_video_since_ns = 0;
-
             const uint64_t packet_time = os_gettime_ns();
-            context->last_udp_packet_time = packet_time; // DEPRECATED - kept for compatibility
-            context->last_video_packet_time = packet_time;
-
-            // Ensure shared synthetic start time is initialized on first packet receipt.
-            c64_try_init_stream_start_ns(context, packet_time, "video packet recv");
-
-            os_atomic_set_long(&context->video_packets_received,
-                               os_atomic_load_long(&context->video_packets_received) + 1);
-            os_atomic_set_long(&context->video_bytes_received,
-                               os_atomic_load_long(&context->video_bytes_received) + (long)received);
-
-            // The first packet from the selected device after a switch carries
-            // the palette cut-over: frames before it are the previous device's.
-            bool palette_cutover = false;
-            // Checked again here: a packet admitted from the previous device
-            // just before the switch armed the cut-over must not carry it.
-            if (!from_handover && os_atomic_load_bool(&context->palette_cutover_pending) &&
-                c64_packet_from_expected_peer(context, packet_sender)) {
-                palette_cutover = !os_atomic_set_bool(&context->palette_cutover_marked, true);
-            }
-            if (!c64_network_fifo_push_tagged(&context->video_fifo, packet, (uint16_t)received, packet_time,
-                                              from_handover, palette_cutover) &&
-                palette_cutover) {
-                os_atomic_set_bool(&context->palette_cutover_marked, false); // dropped: mark the next one
-            }
+            c64_video_note_received(context, (size_t)received, packet_time);
+            c64_video_queue_packet(context, packet, packet_time, packet_sender, from_handover);
 
 #ifdef __linux__
         } // End batch packet processing loop
@@ -1208,6 +1277,7 @@ void *c64_video_thread_func(void *data)
 #endif
     }
 
+    bfree(wifi_video);
     C64_LOG_DEBUG("" VIDEO_LOG_PREFIX " Video receiver thread stopped");
 
 #ifdef _WIN32
@@ -1218,7 +1288,7 @@ void *c64_video_thread_func(void *data)
 }
 
 // Calculate ideal timestamp for a frame based on sequence number and video standard
-static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16_t frame_num)
+static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16_t frame_num, uint64_t arrival_ns)
 {
     if (!context) {
         return 0;
@@ -1233,7 +1303,7 @@ static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16
     if (!context->video_ts_frame_num_set) {
         context->last_video_ts_frame_num = frame_num;
         context->video_ts_frame_num_set = true;
-        context->video_frame_index = 0;
+        context->video_frame_index = c64_first_index_on_wifi(context, arrival_ns, context->frame_interval_ns);
     } else {
         // Map observed 16-bit frame numbers to a monotonic frame_index.
         // Rules:
@@ -1347,6 +1417,40 @@ static void c64_render_black_screen(struct c64_source *context, uint64_t timesta
     }
 }
 
+// Hands a complete frame to OBS and the recording, once.
+static void c64_finish_frame(struct c64_source *context, uint64_t capture_time)
+{
+    if (context->last_completed_frame == context->current_frame.frame_num) {
+        return;
+    }
+    // Direct rendering - synthetic timestamp is derived from stream_start_ns inside the renderer.
+    c64_render_frame_direct(context, &context->current_frame, context->current_frame.last_packet_time);
+    context->last_completed_frame = context->current_frame.frame_num;
+
+    // Track diagnostics
+    context->frames_completed++;
+    context->total_pipeline_latency += (os_gettime_ns() - capture_time);
+}
+
+// Longest gap in frames that the recording fills with the frame before it. The
+// WAV is filled for up to 5 s (C64_AUDIO_WAV_FILL_MAX_PACKETS).
+#define C64_WIFI_RECORD_MAX_REPEATS 300
+
+// The device leaves frames out over Wi-Fi, by choice (frame interval) or when
+// the link cannot carry them all. Keeps the AVI as long as the WAV.
+static void c64_record_wifi_repeats(struct c64_source *context, uint16_t frame_num)
+{
+    uint64_t index = 0;
+    if (!context->record_video || !context->video_ts_frame_num_set || !c64_source_on_wifi(context) ||
+        !c64_predict_video_timestamp_for_frame(context, frame_num, &index, NULL)) {
+        return;
+    }
+    const uint64_t missing = index - context->video_frame_index - 1;
+    if (missing > 0 && missing <= C64_WIFI_RECORD_MAX_REPEATS) {
+        c64_video_record_repeats(context, (uint32_t)missing);
+    }
+}
+
 // Direct packet processing function
 void c64_process_video_packet_direct(struct c64_source *context, const uint8_t *packet, size_t packet_size,
                                      uint64_t timestamp_ns)
@@ -1382,7 +1486,10 @@ void c64_process_video_packet_direct(struct c64_source *context, const uint8_t *
 
                 static uint64_t last_skip_log = 0;
                 uint64_t now_skip = os_gettime_ns();
-                if ((frame_diff != 0) && (now_skip - last_skip_log >= 5000000000ULL)) { // 5 sec throttle
+                // Over Wi-Fi the device leaves frames out on purpose.
+                const bool expected_skip = frame_diff > 0 && c64_source_on_wifi(context);
+                if (frame_diff != 0 && !expected_skip &&
+                    (now_skip - last_skip_log >= 5000000000ULL)) { // 5 sec throttle
                     uint64_t predicted_index = 0;
                     uint64_t predicted_ts_ns = 0;
                     (void)c64_predict_video_timestamp_for_frame(context, frame_num, &predicted_index, &predicted_ts_ns);
@@ -1412,16 +1519,7 @@ void c64_process_video_packet_direct(struct c64_source *context, const uint8_t *
             if (context->current_frame.received_packets > 0) {
                 if (c64_is_frame_complete(&context->current_frame) || c64_is_frame_timeout(&context->current_frame)) {
                     if (c64_is_frame_complete(&context->current_frame)) {
-                        if (context->last_completed_frame != context->current_frame.frame_num) {
-                            // Direct rendering - synthetic timestamp is derived from stream_start_ns inside the renderer.
-                            c64_render_frame_direct(context, &context->current_frame,
-                                                    context->current_frame.last_packet_time);
-                            context->last_completed_frame = context->current_frame.frame_num;
-
-                            // Track diagnostics
-                            context->frames_completed++;
-                            context->total_pipeline_latency += (os_gettime_ns() - capture_time);
-                        }
+                        c64_finish_frame(context, capture_time);
                     } else {
                         // Frame timeout - log drop and continue
                         uint64_t predicted_index = 0;
@@ -1535,7 +1633,13 @@ void c64_process_video_packet_direct(struct c64_source *context, const uint8_t *
             }
         }
 
-        // Note: Frame completion is handled by the "complete previous frame" logic
+        // A Wi-Fi frame can be the last one for a while (frame interval), so it
+        // does not wait for the next one.
+        if (c64_source_on_wifi(context) && c64_is_frame_complete(&context->current_frame)) {
+            c64_finish_frame(context, capture_time);
+        }
+
+        // Note: Wired frame completion is handled by the "complete previous frame" logic
         // when transitioning to a new frame. This avoids duplicate frame deliveries.
 
         if (locked) {
@@ -1712,6 +1816,8 @@ void *c64_video_processor_thread_func(void *data)
             packet_processed = true;
         }
 
+        c64_link_request_probe_if_due(context, current_time);
+
         if (context->network_buffer) {
             const uint8_t *video_data, *audio_data;
             size_t video_size, audio_size;
@@ -1796,13 +1902,13 @@ void *c64_video_processor_thread_func(void *data)
             long video_packets_received = os_atomic_load_long(&context->video_packets_received);
             bool have_seen_any_video = (video_packets_received > 0);
 
-            uint64_t no_video_retry_threshold_ns = retry_interval_ns;
+            uint64_t no_video_retry_threshold_ns = c64_link_silence_threshold_ns(context, retry_interval_ns);
             if (!have_seen_any_video) {
                 // If we haven't even requested streaming yet, don't schedule no-packet retries.
                 if (context->last_start_command_time_ns == 0) {
                     no_video_retry_threshold_ns = UINT64_MAX;
                 } else {
-                    no_video_retry_threshold_ns = initial_no_packet_grace_ns;
+                    no_video_retry_threshold_ns = c64_link_silence_threshold_ns(context, initial_no_packet_grace_ns);
                 }
             }
 
