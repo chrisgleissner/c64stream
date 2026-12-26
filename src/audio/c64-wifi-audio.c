@@ -124,21 +124,28 @@ bool c64_wifi_audio_decode(const uint8_t *data, size_t size, struct c64_wifi_aud
             break;
         }
     }
-    return (reader.at + 7) / 8 == size;
+    // Up to the last byte, whose unused bits are 0.
+    return (reader.at + 7) / 8 == size && ((reader.at & 7) == 0 || (data[size - 1] >> (reader.at & 7)) == 0);
 }
 
-bool c64_wifi_audio_is_packet(const uint8_t *data, size_t size, uint32_t sender, uint32_t *packed_sender)
+enum c64_wifi_audio_kind c64_wifi_audio_kind(const uint8_t *data, size_t size, uint32_t sender, uint32_t *packed_sender)
 {
     struct c64_wifi_audio_block block;
-    if (size != C64_WIFI_AUDIO_OUT_SIZE || c64_wifi_audio_decode(data, size, &block) ||
-        (sender == *packed_sender && !format_known(data))) {
+    if (size != C64_WIFI_AUDIO_OUT_SIZE) {
         *packed_sender = sender;
-        return true;
+        return C64_WIFI_AUDIO_PACKED;
     }
-    if (sender == *packed_sender) {
-        *packed_sender = 0;
+    if (c64_wifi_audio_decode(data, size, &block)) {
+        return sender == *packed_sender ? C64_WIFI_AUDIO_PACKED : C64_WIFI_AUDIO_UNCLEAR;
     }
-    return false;
+    if (sender != *packed_sender) {
+        return C64_WIFI_AUDIO_PLAIN;
+    }
+    if (!format_known(data)) {
+        return C64_WIFI_AUDIO_PACKED;
+    }
+    *packed_sender = 0;
+    return C64_WIFI_AUDIO_PLAIN;
 }
 
 void c64_wifi_audio_init(struct c64_wifi_audio *audio, c64_wifi_audio_sink_t sink, void *opaque)

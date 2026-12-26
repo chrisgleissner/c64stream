@@ -27,6 +27,7 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-palette-follow.h"
 #include "c64-logo.h"
 #include "c64-audio.h"
+#include "c64-audio-guard.h"
 #include "c64-color.h"
 #include "c64-dimensions.h"
 #include "c64-types.h"
@@ -1756,7 +1757,7 @@ static bool c64_stage2_drain_audio_fifo(struct c64_source *context, uint32_t max
     }
 
     bool did_work = false;
-    uint8_t packet[C64_AUDIO_PACKET_SIZE];
+    uint8_t packet[C64_AUDIO_SEALED_SIZE];
 
     for (uint32_t i = 0; i < max_packets; i++) {
         struct c64_network_fifo_packet *slot = c64_network_fifo_peek(&context->audio_fifo);
@@ -1767,9 +1768,15 @@ static bool c64_stage2_drain_audio_fifo(struct c64_source *context, uint32_t max
         const uint64_t packet_time = slot->timestamp_ns;
         const uint16_t received = slot->size;
         const bool from_handover = slot->from_handover;
-        memcpy(packet, slot->data, received);
+        const bool sealed = received == sizeof(packet);
+        if (sealed) {
+            memcpy(packet, slot->data, sizeof(packet));
+        }
         c64_network_fifo_commit_pop(&context->audio_fifo);
         did_work = true;
+        if (!sealed) {
+            continue; // not from the audio receiver
+        }
 
         bool flush = false;
         if (c64_handover_should_drop(context, from_handover, &flush)) {
@@ -1779,7 +1786,7 @@ static bool c64_stage2_drain_audio_fifo(struct c64_source *context, uint32_t max
             c64_handover_flush(context);
         }
 
-        c64_log_audio_packet_if_enabled(context, packet, received, packet_time);
+        c64_log_audio_packet_if_enabled(context, packet, C64_AUDIO_PACKET_SIZE, packet_time);
         c64_process_audio_statistics_batch(context, packet_time);
 
         if (context->network_buffer) {

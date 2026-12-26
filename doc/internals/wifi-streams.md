@@ -160,7 +160,7 @@ has asked for or by its sender:
 
 - **Picture.** A wired packet has 780 bytes and encoding 0, a Wi-Fi packet encoding 2. Any other packet is dropped.
 - **Sound.** A wired packet has 770 bytes. A packet of another length is a Wi-Fi packet. So is one of 770 bytes that
-  decodes to exactly its last byte (`c64_wifi_audio_is_packet`), which samples do not.
+  decodes to exactly its last byte (`c64_wifi_audio_kind`), which samples do not.
 
 `c64_packet_on_active_link` then lets only the packets of the link in use through. A Wi-Fi packet that does not decode is
 dropped, and for one in an unknown sound format the source plays silence.

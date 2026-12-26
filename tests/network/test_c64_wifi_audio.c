@@ -535,8 +535,10 @@ static void packets_are_told_apart_by_their_content(void)
         }
         const size_t size = wifi_enc_sound(pairs, 0, (uint16_t)i, false, false, 0, packet, &next);
         if (size == 770) {
-            packed_sender = 0; // the first packet that arrives, at any address
-            assert(c64_wifi_audio_is_packet(packet, size, ETHERNET, &packed_sender));
+            packed_sender = 0; // alone, only its content tells
+            assert(c64_wifi_audio_kind(packet, size, ETHERNET, &packed_sender) == C64_WIFI_AUDIO_UNCLEAR);
+            packed_sender = WIFI;
+            assert(c64_wifi_audio_kind(packet, size, WIFI, &packed_sender) == C64_WIFI_AUDIO_PACKED);
             packed++;
         }
     }
@@ -556,21 +558,21 @@ static void packets_are_told_apart_by_their_content(void)
             packet[2 + 2 * n] = (uint8_t)value;
             packet[3 + 2 * n] = (uint8_t)((uint16_t)value >> 8);
         }
-        assert(!c64_wifi_audio_is_packet(packet, 770, ETHERNET, &packed_sender));
+        assert(c64_wifi_audio_kind(packet, 770, ETHERNET, &packed_sender) == C64_WIFI_AUDIO_PLAIN);
     }
     assert(packed_sender == WIFI);
 
     // A format of a later firmware is known by the other lengths of its stream.
     memset(packet, 0x55, sizeof(packet));
-    assert(c64_wifi_audio_is_packet(packet, 900, WIFI, &packed_sender));
-    assert(c64_wifi_audio_is_packet(packet, 770, WIFI, &packed_sender));
-    assert(!c64_wifi_audio_is_packet(packet, 770, ETHERNET, &packed_sender));
-    assert(c64_wifi_audio_is_packet(packet, 770, WIFI, &packed_sender));
+    assert(c64_wifi_audio_kind(packet, 900, WIFI, &packed_sender) == C64_WIFI_AUDIO_PACKED);
+    assert(c64_wifi_audio_kind(packet, 770, WIFI, &packed_sender) == C64_WIFI_AUDIO_PACKED);
+    assert(c64_wifi_audio_kind(packet, 770, ETHERNET, &packed_sender) == C64_WIFI_AUDIO_PLAIN);
+    assert(c64_wifi_audio_kind(packet, 770, WIFI, &packed_sender) == C64_WIFI_AUDIO_PACKED);
     // The Ethernet stream from the same address is recognised after a few packets.
     packet[2] = 0;
-    assert(!c64_wifi_audio_is_packet(packet, 770, WIFI, &packed_sender));
+    assert(c64_wifi_audio_kind(packet, 770, WIFI, &packed_sender) == C64_WIFI_AUDIO_PLAIN);
     packet[2] = 0x55;
-    assert(!c64_wifi_audio_is_packet(packet, 770, WIFI, &packed_sender));
+    assert(c64_wifi_audio_kind(packet, 770, WIFI, &packed_sender) == C64_WIFI_AUDIO_PLAIN);
 }
 
 int main(void)

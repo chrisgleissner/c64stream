@@ -33,7 +33,7 @@ struct packet_ring_buffer {
     size_t active_slots;           // computed from delay
     volatile long head;            // Lock-free using atomic operations
     volatile long tail;            // Lock-free using atomic operations
-    size_t packet_size;            // Either C64_VIDEO_PACKET_SIZE or C64_AUDIO_PACKET_SIZE
+    size_t packet_size;            // Either C64_VIDEO_PACKET_SIZE or C64_AUDIO_SLOT_SIZE
     uint16_t next_expected_seq;    // Expected next sequence number
     volatile bool seq_initialized; // Whether we have initialized sequence tracking (atomic)
     volatile long delay_us;        // Delay in microseconds; updated by the UI thread
@@ -54,10 +54,10 @@ struct c64_network_buffer {
     struct packet_slot audio_slots[C64_MAX_AUDIO_PACKETS];
     // Packet payload storage (kept separate so insertion sorting only moves small metadata structs).
     uint8_t video_packet_data[C64_MAX_VIDEO_PACKETS][C64_VIDEO_PACKET_SIZE];
-    uint8_t audio_packet_data[C64_MAX_AUDIO_PACKETS][C64_AUDIO_PACKET_SIZE];
+    uint8_t audio_packet_data[C64_MAX_AUDIO_PACKETS][C64_AUDIO_SLOT_SIZE];
     // Backing payload for each ring's pop_scratch (see packet_ring_buffer).
     uint8_t video_pop_scratch_data[C64_VIDEO_PACKET_SIZE];
-    uint8_t audio_pop_scratch_data[C64_AUDIO_PACKET_SIZE];
+    uint8_t audio_pop_scratch_data[C64_AUDIO_SLOT_SIZE];
 };
 
 // ----------------------------------
@@ -442,7 +442,7 @@ struct c64_network_buffer *c64_network_buffer_create(void)
     }
     for (size_t i = 0; i < C64_MAX_AUDIO_PACKETS; i++) {
         buf->audio_slots[i].data = buf->audio_packet_data[i];
-        buf->audio_slots[i].size = C64_AUDIO_PACKET_SIZE;
+        buf->audio_slots[i].size = C64_AUDIO_SLOT_SIZE;
         buf->audio_slots[i].valid = false;
     }
 
@@ -461,10 +461,10 @@ struct c64_network_buffer *c64_network_buffer_create(void)
     // Initialize audio buffer (use smaller allocation for audio)
     buf->audio.slots = buf->audio_slots;
     buf->audio.pop_scratch.data = buf->audio_pop_scratch_data;
-    buf->audio.pop_scratch.size = C64_AUDIO_PACKET_SIZE;
+    buf->audio.pop_scratch.size = C64_AUDIO_SLOT_SIZE;
     buf->audio.pop_scratch.valid = false;
     buf->audio.max_capacity = C64_MAX_AUDIO_PACKETS;
-    buf->audio.packet_size = C64_AUDIO_PACKET_SIZE;
+    buf->audio.packet_size = C64_AUDIO_SLOT_SIZE;
     os_atomic_set_long(&buf->audio.delay_us, 0); // Initialize with no delay by default
     buf->audio.type = BUFFER_TYPE_AUDIO;
     pthread_mutex_init(&buf->audio.mutex, NULL);

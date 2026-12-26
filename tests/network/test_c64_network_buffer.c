@@ -33,7 +33,7 @@ static void *push_packets(void *opaque)
 static void *push_audio_packets(void *opaque)
 {
     struct test_state *state = opaque;
-    uint8_t packet[C64_AUDIO_PACKET_SIZE] = {0};
+    uint8_t packet[C64_AUDIO_SLOT_SIZE] = {0};
     for (uint16_t i = 0; i < 5000; ++i) {
         memcpy(packet, &i, sizeof(i));
         c64_network_buffer_push_audio(state->buffer, packet, sizeof(packet), (uint64_t)i * 1000);
@@ -74,7 +74,7 @@ static void test_audio_pop_without_video(void)
     struct c64_network_buffer *buffer = c64_network_buffer_create();
     assert(buffer != NULL);
 
-    uint8_t packet[C64_AUDIO_PACKET_SIZE] = {0};
+    uint8_t packet[C64_AUDIO_SLOT_SIZE] = {0};
     const uint16_t seq = 1234;
     memcpy(packet, &seq, sizeof(seq));
     c64_network_buffer_push_audio(buffer, packet, sizeof(packet), 0);
@@ -86,7 +86,7 @@ static void test_audio_pop_without_video(void)
     uint64_t timestamp_us = 0;
     assert(c64_network_buffer_pop(buffer, &video, &video_size, &audio, &audio_size, &timestamp_us) == 1);
     assert(video == NULL && video_size == 0);
-    assert(audio != NULL && audio_size == C64_AUDIO_PACKET_SIZE);
+    assert(audio != NULL && audio_size == C64_AUDIO_SLOT_SIZE);
     assert(memcmp(audio, packet, sizeof(packet)) == 0);
     assert(timestamp_us == 0);
 

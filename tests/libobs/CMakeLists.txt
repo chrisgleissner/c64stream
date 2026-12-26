@@ -27,3 +27,11 @@ foreach(
     PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180 RESOURCE_LOCK loopback_devices
   )
 endforeach()
+
+# All objects of the plugin with the two output functions of libobs replaced.
+add_executable(test_audio_safety test_audio_safety.c $<TARGET_OBJECTS:c64stream>)
+target_include_directories(test_audio_safety PRIVATE $<TARGET_PROPERTY:c64stream,INCLUDE_DIRECTORIES>)
+target_compile_definitions(test_audio_safety PRIVATE $<TARGET_PROPERTY:c64stream,COMPILE_DEFINITIONS>)
+target_link_libraries(test_audio_safety PRIVATE $<TARGET_PROPERTY:c64stream,LINK_LIBRARIES> m pthread)
+add_test(NAME audio_safety COMMAND test_audio_safety)
+set_tests_properties(audio_safety PROPERTIES TIMEOUT 300)

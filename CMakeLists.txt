@@ -214,6 +214,7 @@ target_sources(
     src/util/c64-file.c
     src/util/c64-version.c
     src/audio/c64-audio.c
+    src/audio/c64-audio-guard.c
     src/audio/c64-audio-timeline.c
     src/audio/c64-wifi-audio.c
     src/network/c64-rest-client.c

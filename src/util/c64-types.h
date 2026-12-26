@@ -364,6 +364,8 @@ struct c64_source {
     // Stage-1 UDP network FIFOs (decouple socket recv from buffering/order work)
     struct c64_network_fifo video_fifo;
     struct c64_network_fifo audio_fifo;
+    long audio_refused;            // packets the last check has silenced
+    uint64_t audio_refused_log_ns; // time of the last warning about them
     struct c64_network_fifo_packet *video_fifo_entries;
     struct c64_network_fifo_packet *audio_fifo_entries;
 

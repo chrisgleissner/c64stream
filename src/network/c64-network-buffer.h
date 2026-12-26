@@ -20,6 +20,7 @@ extern "C" {
 
 #define C64_VIDEO_PACKET_SIZE 780
 #define C64_AUDIO_PACKET_SIZE 770
+#define C64_AUDIO_SLOT_SIZE (C64_AUDIO_PACKET_SIZE + 8) // with the seal (c64-audio-guard.h)
 
 // Precise packet rates based on C64 Ultimate specification and code analysis:
 // PAL: 68 packets per 19.95ms frame = 3408 packets/sec

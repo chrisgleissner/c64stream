@@ -129,7 +129,7 @@ def the_wifi_address_works_without_ident(obs: Obs) -> None:
 def no_packet_is_taken_for_one_of_the_other_link(obs: Obs) -> None:
     """The device goes on sending over the link that the source has left. Its
     packed sound has the length of a wired packet, and played as such it is noise
-    at full volume."""
+    at full volume. So is the other data that it sends to the sound port."""
     noise = random.Random(1)
     packed = b""
     while len(packed) != 768:  # and the block number
@@ -139,6 +139,7 @@ def no_packet_is_taken_for_one_of_the_other_link(obs: Obs) -> None:
     device.ignores_stops = True
     device.wired_sound = struct.pack("<h", 200) * 384
     device.wifi_sound = packed
+    device.sends_junk = True
     device.receivers[("wifi", "audio")] = "127.0.0.1:11001"
     device.receivers[("wifi", "video")] = "127.0.0.1:11000"
     levels = {}
@@ -168,7 +169,6 @@ def no_packet_is_taken_for_one_of_the_other_link(obs: Obs) -> None:
     # The resampler of OBS may go beyond a step of the level.
     assert levels.pop("Wi-Fi while wired packets arrive") in range(1, 130), levels
     assert all(level in range(200, 300) for level in levels.values()), levels
-    assert not any("does not know" in line for _, line in obs.log)
 
 
 CASES = [unsaved_settings_stay, find_devices_keeps_the_wifi_stream, a_silent_device_is_searched,

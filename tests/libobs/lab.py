@@ -4,6 +4,7 @@ import http.server
 import json
 import os
 import queue
+import random
 import shutil
 import socket
 import struct
@@ -64,6 +65,7 @@ class Device:
         self.delay = 0.0  # seconds before a stream starts
         self.wired_sound = bytes(768)
         self.wifi_sound = bytes([4, 0]) + bytes(100)
+        self.sends_junk = False  # data that is no sound, to the sound port
         self.receivers: dict[tuple[str, str], str] = {}  # (interface, stream) -> destination
         self.requests: list[Request] = []
         self._servers: dict[str, tuple[Any, ...]] = {}
@@ -191,6 +193,11 @@ class Device:
                 else:
                     for _ in range(5):
                         send(interface, stream, to, self.wired_sound)
+                if stream == "audio" and self.sends_junk and frame % 5 == 0:
+                    host, _, port = to.rpartition(":")
+                    for size in (770, random.randint(1, 1440)):
+                        sockets[self.wifi if interface == "wifi" else self.wired].sendto(random.randbytes(size),
+                                                                                         (host, int(port)))
 
 
 class _Server(http.server.ThreadingHTTPServer):
