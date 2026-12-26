@@ -217,7 +217,8 @@ def one_address_for_both_links_is_enough(obs: Obs) -> None:
     assert level in range(200, 300), level
 
     # Nothing is between the last look at the receivers and the start.
-    targets = [(request.method, request.path) for request in device.requests]
+    targets = [(request.method, request.path) for request in device.requests
+               if "/v1/streams" in request.path]  # not those of the palette and the search
     starts = [i for i, (method, target) in enumerate(targets) if method == "PUT" and "video:start" in target]
     assert len(starts) >= 5
     assert all(targets[i - 1] == ("GET", "/v1/streams") for i in starts), targets
@@ -310,7 +311,7 @@ def lost_sound_leaves_no_hole_in_the_mix(obs: Obs) -> None:
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "mix"
             obs.do(f"mix {file}")
-            obs.create(c64_host="127.0.0.2", connection=2)
+            obs.create(c64_host="127.0.0.2", connection=2, video_port=11000, audio_port=11001)  # as discovery sets them
             wait_for(lambda: device.streams() == WIFI, "stream over Wi-Fi")
             time.sleep(4)
             if run % 2:
