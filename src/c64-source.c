@@ -454,21 +454,6 @@ static void c64_store_peer_address(const c64_device_t *profile, const char *addr
     }
 }
 
-// The selected device told its Wi-Fi address.
-static void c64_store_wifi_address(struct c64_source *context, const char *address)
-{
-    char device_id[sizeof(context->active_device_id)];
-    char host[sizeof(context->hostname)];
-    pthread_mutex_lock(&context->config_mutex);
-    snprintf(device_id, sizeof(device_id), "%s", context->active_device_id);
-    snprintf(host, sizeof(host), "%s", context->hostname);
-    pthread_mutex_unlock(&context->config_mutex);
-    const c64_device_t *profile = device_id[0] ? c64_device_registry_get(device_id) : NULL;
-    if (profile && !strcmp(profile->host, host)) {
-        c64_store_peer_address(profile, address);
-    }
-}
-
 /* An Ultimate sends A/V only from its wired port, but answers control and REST
  * on Wi-Fi as well. A source configured with the Wi-Fi address (typed in by the
  * user, or discovered when the wired address was missed) therefore rejects
@@ -497,18 +482,15 @@ static void c64_try_adopt_rejected_sender(struct c64_source *context, const char
     if (!inet_ntop(AF_INET, &sender_addr, sender, sizeof(sender))) {
         return;
     }
-    char password[sizeof(context->c64_password)];
-    pthread_mutex_lock(&context->config_mutex);
-    snprintf(password, sizeof(password), "%s", context->c64_password);
-    pthread_mutex_unlock(&context->config_mutex);
-
+    // Without the password: the sender can be any host.
+    const uint16_t port = (uint16_t)context->control_port;
     char configured_id[64];
     char sender_id[64];
-    const bool configured_known = c64_device_fetch_unique_id(configured_ip, 0, password, C64_SENDER_CHECK_TIMEOUT_MS,
+    const bool configured_known = c64_device_fetch_unique_id(configured_ip, 0, port, C64_SENDER_CHECK_TIMEOUT_MS,
                                                              configured_id, sizeof(configured_id));
     const bool sender_known =
         configured_known &&
-        c64_device_fetch_unique_id(sender, 0, password, C64_SENDER_CHECK_TIMEOUT_MS, sender_id, sizeof(sender_id));
+        c64_device_fetch_unique_id(sender, 0, port, C64_SENDER_CHECK_TIMEOUT_MS, sender_id, sizeof(sender_id));
     if (!configured_known || !sender_known || strcmp(configured_id, sender_id) != 0) {
         C64_LOG_WARNING("DEVICE: ignoring A/V from %s: it is not the configured device %s%s", sender, configured_ip,
                         configured_known && sender_known ? "" : " (identity could not be confirmed over REST)");
@@ -539,16 +521,16 @@ static void c64_try_adopt_rejected_sender(struct c64_source *context, const char
     }
 }
 
-// Async retry task - runs in OBS thread pool (NOT render thread)
-void c64_async_retry_task(void *data)
+// Read without retry_thread_mutex: c64_destroy holds that mutex while it joins
+// this worker, so taking it here would deadlock the destroy (and with it OBS's
+// source destruction thread). The flag only ever goes from false to true.
+static bool c64_retry_shutting_down(struct c64_source *context)
 {
-    struct c64_source *context = (struct c64_source *)data;
+    return os_atomic_load_bool(&context->retry_shutting_down);
+}
 
-    if (!context) {
-        C64_LOG_WARNING("Async retry task called with NULL context");
-        return;
-    }
-
+static void c64_run_retry(struct c64_source *context)
+{
     const bool probe_only = os_atomic_load_long(&context->link_probe_wanted) != 0;
     if (!probe_only) {
         C64_LOG_INFO("" NETWORK_LOG_PREFIX " Async retry attempt %u - %s", context->retry_count,
@@ -591,13 +573,22 @@ void c64_async_retry_task(void *data)
     if (!switching_device && c64_link_probe_ethernet(context)) {
         switching_link = true;
     }
-    char wifi_address[64];
-    if (!switching_device && have_dest &&
-        c64_link_learn_wifi_address(context, audio_dest, wifi_address, sizeof(wifi_address))) {
-        c64_store_wifi_address(context, wifi_address);
+    if (!switching_device && !switching_link) {
+        if (have_dest) {
+            c64_link_retry_sound(context, ip_address, control_port, audio_dest);
+        }
+        if (c64_link_search_due(context)) {
+            context->device_discovery_in_progress = true;
+            if (!c64_device_scan_address_async(context)) {
+                context->device_discovery_in_progress = false;
+            }
+        }
+        if (probe_only && c64_link_stream_is_healthy(context, video_dest)) {
+            c64_link_stop_unused(context);
+            return;
+        }
     }
-    if (probe_only && !switching_link && !switching_device && c64_link_stream_is_healthy(context, video_dest)) {
-        os_atomic_set_long(&context->retry_in_progress, 0);
+    if (c64_retry_shutting_down(context)) {
         return;
     }
 
@@ -654,13 +645,16 @@ void c64_async_retry_task(void *data)
                 context->consecutive_failures++;
             }
         } else {
-            c64_link_unanswered(context);
+            c64_link_no_answer(context);
             tcp_success = false;
             context->consecutive_failures++;
         }
     }
 
-    if (tcp_success) {
+    if (c64_retry_shutting_down(context)) {
+        return; // closing the source stops its streams
+    }
+    if (tcp_success || !context->streaming) {
         c64_link_stop_unused(context);
     }
 
@@ -673,6 +667,19 @@ void c64_async_retry_task(void *data)
     if (!tcp_success) {
         C64_LOG_DEBUG("TCP connection failed (%u consecutive failures)", context->consecutive_failures);
     }
+}
+
+// Async retry task - runs in OBS thread pool (NOT render thread)
+void c64_async_retry_task(void *data)
+{
+    struct c64_source *context = (struct c64_source *)data;
+
+    if (!context) {
+        C64_LOG_WARNING("Async retry task called with NULL context");
+        return;
+    }
+    c64_run_retry(context);
+    c64_link_plan_check(context);
 
     // Always clear retry state to allow future retries
     // The video thread will enforce timing between retry attempts
@@ -689,14 +696,6 @@ void c64_async_retry_task(void *data)
 // While holding, the new device's start is repeated this often: an Ultimate
 // whose firmware is busy can ignore a start command.
 #define C64_HANDOVER_RESTART_NS (1000ULL * 1000000ULL)
-
-// Read without retry_thread_mutex: c64_destroy holds that mutex while it joins
-// this worker, so taking it here would deadlock the destroy (and with it OBS's
-// source destruction thread). The flag only ever goes from false to true.
-static bool c64_retry_shutting_down(struct c64_source *context)
-{
-    return os_atomic_load_bool(&context->retry_shutting_down);
-}
 
 /* Runs retry attempts until the source is streaming (from then on the video
  * receiver schedules retries when packets stop) or there is nothing to do.
@@ -1803,7 +1802,7 @@ void c64_destroy(void *data)
 
     // Stop streaming if active. This sends release_all and explicit remote
     // stream stops before closing local sockets.
-    if (context->streaming) {
+    if (context->streaming || context->wifi_started || context->ethernet_started) {
         C64_LOG_DEBUG("Stopping active streaming during destruction");
         pthread_t stop_thread;
         if (pthread_create(&stop_thread, NULL, c64_stop_streaming_thread, context) == 0) {
@@ -1972,6 +1971,7 @@ typedef struct {
     struct c64_source *context;
     char device_id[C64_DEVICE_ID_MAX];
     char current_host[C64_DEVICE_HOST_MAX];
+    char peer_host[C64_DEVICE_HOST_MAX]; // confirmed to be the same device
 } c64_peer_stream_failover_t;
 
 static void c64_apply_properties_refresh(void *data)
@@ -2032,7 +2032,8 @@ static void c64_apply_peer_stream_failover(void *data)
         if (current_device_id && current_host && !strcmp(current_device_id, failover->device_id) &&
             !strcmp(current_host, failover->current_host)) {
             const c64_device_t *registered = c64_device_registry_get(failover->device_id);
-            if (registered && registered->peer_host[0] && !strcmp(registered->host, failover->current_host)) {
+            if (registered && !strcmp(registered->peer_host, failover->peer_host) &&
+                !strcmp(registered->host, failover->current_host)) {
                 c64_device_t wired_candidate = *registered;
                 snprintf(wired_candidate.host, sizeof(wired_candidate.host), "%s", registered->peer_host);
                 snprintf(wired_candidate.peer_host, sizeof(wired_candidate.peer_host), "%s", registered->host);
@@ -2056,7 +2057,13 @@ static void c64_apply_peer_stream_failover(void *data)
 
 static void c64_schedule_peer_stream_failover(struct c64_source *context)
 {
-    if (!context || !context->source || !context->active_device_id[0] ||
+    if (!context || !context->source || !context->active_device_id[0]) {
+        return;
+    }
+    char peer_host[C64_DEVICE_HOST_MAX] = "";
+    struct in_addr peer;
+    peer.s_addr = context->expected_peer_alt_ip;
+    if (!inet_ntop(AF_INET, &peer, peer_host, sizeof(peer_host)) || !c64_link_is_our_device(context, peer_host) ||
         !os_atomic_compare_swap_long(&context->peer_stream_failover_scheduled, 0, 1)) {
         return;
     }
@@ -2073,6 +2080,7 @@ static void c64_schedule_peer_stream_failover(struct c64_source *context)
         return;
     }
     failover->context = context;
+    snprintf(failover->peer_host, sizeof(failover->peer_host), "%s", peer_host);
     snprintf(failover->device_id, sizeof(failover->device_id), "%s", context->active_device_id);
     pthread_mutex_lock(&context->config_mutex);
     snprintf(failover->current_host, sizeof(failover->current_host), "%s", context->hostname);
@@ -2228,7 +2236,9 @@ void c64_update(void *data, obs_data_t *settings)
     // OBS with nothing left to stop it. If neither flag is set, no start has
     // read ip_address yet, so the retry worker will start the new host directly
     // and there is genuinely nothing to stop.
-    const bool peer_may_be_streaming = context->streaming || os_atomic_load_bool(&context->stream_start_in_flight);
+    // A stream whose stop the device has not confirmed counts as running.
+    const bool peer_may_be_streaming = context->streaming || os_atomic_load_bool(&context->stream_start_in_flight) ||
+                                       context->wifi_started || context->ethernet_started;
     const bool needs_device_transition = (ports_changed || host_changed) && peer_may_be_streaming;
     if (needs_device_transition) {
         if (ports_changed) {
@@ -2280,6 +2290,7 @@ void c64_update(void *data, obs_data_t *settings)
         context->ip_address[sizeof(context->ip_address) - 1] = '\0';
         // The other addresses belong to the previous device.
         context->link_host[0] = '\0';
+        context->device_identity[0] = '\0';
         context->wifi_take_over_from[0] = '\0';
         os_atomic_set_long(&context->link_device_changed, 1);
         context->wifi_sender_ip = 0;
@@ -2589,12 +2600,17 @@ static bool c64_start_streaming_inner(struct c64_source *context)
         C64_LOG_INFO("C64 %s is not reachable; will retry", ip_address);
         context->start_is_device_switch = false;
         c64_link_stopped(context);
+        c64_link_no_answer(context);
         if (context->streaming) {
             // A switch to an unreachable device: stop showing the previous one.
             c64_join_receivers(context);
             close_and_reset_sockets(context);
             c64_show_idle_picture(context);
         }
+        return false;
+    }
+
+    if (c64_retry_shutting_down(context)) {
         return false;
     }
 
@@ -2817,21 +2833,31 @@ static void c64_abort_stream_start(struct c64_source *context)
     if (!context) {
         return;
     }
+    if (c64_retry_shutting_down(context)) {
+        // c64_destroy stops the streams, once, after this worker has ended.
+        c64_link_stopped(context);
+        close_and_reset_sockets(context);
+        return;
+    }
 
     /* A successful remote start can precede a local worker failure. Never
      * leave the device streaming or a matrix key held in that partial state. */
+    c64_rest_client_set_timeout_cap(context->rest_client, C64_LINK_CLOSING_TIMEOUT_MS); // the source may be closed
     if (context->keyboard) {
         c64_keyboard_release_all(context->keyboard);
     } else if (context->rest_client) {
         c64_rest_release_all(context->rest_client);
     }
+    c64_rest_client_set_timeout_cap(context->rest_client, 0);
     if (c64_link_stops_ethernet(context)) {
-        c64_stream_control(context, false, 0, NULL);
-        c64_stream_control(context, false, 1, NULL);
-        context->ethernet_started = false;
+        const bool video_stopped = c64_stream_control(context, false, 0, NULL);
+        const bool audio_stopped = c64_stream_control(context, false, 1, NULL);
+        context->ethernet_started = context->ethernet_started && !(video_stopped && audio_stopped);
+    } else {
+        c64_link_stop_streams(context); // Wi-Fi, and a wired stream tried beside it
     }
-    c64_link_stop_wifi(context);
     c64_link_stopped(context);
+    c64_link_stop_unused(context);
     close_and_reset_sockets(context);
     c64_show_idle_picture(context);
 }
@@ -2840,6 +2866,10 @@ static void c64_stop_streaming_to(struct c64_source *context, const char *host, 
 {
     if (!context || !host || !host[0]) {
         return;
+    }
+    if (c64_retry_shutting_down(context) && context->rest_client) {
+        // OBS waits for a source that is being closed.
+        c64_rest_client_set_timeout_cap(context->rest_client, C64_LINK_CLOSING_TIMEOUT_MS);
     }
 
     /* Remote teardown precedes socket teardown so the old device is never left
@@ -2851,9 +2881,13 @@ static void c64_stop_streaming_to(struct c64_source *context, const char *host, 
         c64_rest_release_all(context->rest_client);
     }
     const bool stop_ethernet = c64_link_stops_ethernet(context);
-    c64_link_stop_wifi(context);
-    if (stop_ethernet && !c64_stream_control_stop_all_to(context, host, control_port)) {
-        C64_LOG_WARNING("Remote stream stop failed for %s", host);
+    c64_link_stop_streams(context);
+    if (stop_ethernet) {
+        if (c64_stream_control_stop_all_to(context, host, control_port)) {
+            context->ethernet_started = false;
+        } else {
+            C64_LOG_WARNING("Remote stream stop failed for %s", host);
+        }
     }
     c64_link_stopped(context);
 }
@@ -2921,6 +2955,18 @@ static void c64_stop_streaming_local(struct c64_source *context)
 // (it then keeps streaming at this source, whose filter drops its packets).
 #define C64_PREVIOUS_DEVICE_STOP_ATTEMPTS 5
 
+// The source is back on a device before its Wi-Fi stream was stopped there. The
+// stream is this source's own again, to use or to stop.
+static void c64_reclaim_wifi_stream(struct c64_source *context, const c64_stop_entry_t *entry)
+{
+    if (entry->wifi_host[0]) {
+        context->wifi_started = true;
+        snprintf(context->wifi_host, sizeof(context->wifi_host), "%s", entry->wifi_host);
+        snprintf(context->wifi_video_dest, sizeof(context->wifi_video_dest), "%s", entry->wifi_video_dest);
+        snprintf(context->wifi_audio_dest, sizeof(context->wifi_audio_dest), "%s", entry->wifi_audio_dest);
+    }
+}
+
 // Moves a device switch recorded by c64_update into the retry worker's queue
 // of devices to stop, and retargets the REST client at the new device.
 static bool c64_take_pending_device_transition(struct c64_source *context)
@@ -2935,9 +2981,13 @@ static bool c64_take_pending_device_transition(struct c64_source *context)
                        context->device_transition_password, context->device_transition_rest_demoted_until_ns, dropped,
                        sizeof(dropped));
     if (context->wifi_started) {
+        // A wired stream that was only tried beside Wi-Fi may belong to another
+        // receiver by now; the stream list tells it.
+        const bool wifi_only = !context->ethernet_started ||
+                               os_atomic_load_long(&context->active_link) == C64_LINK_WIFI;
         c64_stop_queue_set_wifi(&context->pending_stops, old_host, context->device_transition_control_port,
-                                context->wifi_host, context->wifi_video_dest, context->wifi_audio_dest,
-                                !context->ethernet_started);
+                                context->wifi_host, context->link_identity, context->wifi_video_dest,
+                                context->wifi_audio_dest, wifi_only);
         context->wifi_started = false;
     }
     context->ethernet_started = false;
@@ -2954,6 +3004,12 @@ static bool c64_take_pending_device_transition(struct c64_source *context)
 
     // Switching back to a device that is still queued to be stopped: the stop
     // must not follow the new start, or it would end the stream again.
+    for (size_t i = 0; i < context->pending_stops.count; i++) {
+        const c64_stop_entry_t *entry = &context->pending_stops.entries[i];
+        if (!strcmp(entry->host, context->ip_address) && entry->control_port == context->control_port) {
+            c64_reclaim_wifi_stream(context, entry);
+        }
+    }
     c64_stop_queue_cancel(&context->pending_stops, context->ip_address, context->control_port);
     return true;
 }
@@ -2980,20 +3036,41 @@ static bool c64_stop_previous_stream(c64_rest_client_t *client, c64_stream_trans
     return c64_send_control_command_to(host, control_port, false, stream_id, NULL);
 }
 
-static void c64_stop_previous_wifi(c64_stop_entry_t *entry)
+// Whether the other address of the previous device still belongs to it. Asks
+// without the password.
+static bool c64_previous_device_answers(const c64_stop_entry_t *entry)
+{
+    char unique_id[64];
+    char identity[C64_DEVICE_ID_MAX];
+    return entry->wifi_identity[0] &&
+           c64_device_fetch_unique_id(entry->wifi_host, 0, (uint16_t)entry->control_port, C64_SENDER_CHECK_TIMEOUT_MS,
+                                      unique_id, sizeof(unique_id)) &&
+           c64_device_id_from_host(identity, sizeof(identity), unique_id, NULL) &&
+           !strcmp(identity, entry->wifi_identity);
+}
+
+// Returns true when no Wi-Fi stream of this source is left on the device.
+static bool c64_stop_previous_wifi(c64_stop_entry_t *entry)
 {
     if (!entry->wifi_host[0]) {
-        return;
+        return true;
     }
-    if (c64_device_reachable(entry->wifi_host, entry->control_port)) {
+    bool stopped = false;
+    if (c64_device_reachable(entry->wifi_host, entry->control_port) &&
+        (!strcmp(entry->wifi_host, entry->host) || c64_previous_device_answers(entry))) {
         char base_url[96];
         snprintf(base_url, sizeof(base_url), "http://%s", entry->wifi_host);
         c64_rest_client_t *client = c64_rest_client_create(base_url, entry->password);
         C64_LOG_INFO("Device switch: stopping the Wi-Fi stream of %s", entry->wifi_host);
-        c64_link_stop_wifi_streams(client, entry->wifi_video_dest, entry->wifi_audio_dest);
+        c64_rest_client_set_timeout_cap(client, C64_LINK_CLOSING_TIMEOUT_MS);
+        stopped = client && c64_link_stop_own_streams(client, true, entry->wifi_only, entry->wifi_video_dest,
+                                                      entry->wifi_audio_dest, NULL);
         c64_rest_client_destroy(client);
     }
-    entry->wifi_host[0] = '\0';
+    if (stopped) {
+        entry->wifi_host[0] = '\0';
+    }
+    return stopped;
 }
 
 static void c64_process_previous_device_stops(struct c64_source *context)
@@ -3019,13 +3096,23 @@ static void c64_process_previous_device_stops(struct c64_source *context)
         pthread_mutex_unlock(&context->config_mutex);
         if (!strcmp(context->pending_stops.entries[index].host, current) &&
             context->pending_stops.entries[index].control_port == current_port) {
+            c64_reclaim_wifi_stream(context, &context->pending_stops.entries[index]);
             c64_stop_queue_remove_at(&context->pending_stops, index);
             continue;
         }
 
-        c64_stop_previous_wifi(&context->pending_stops.entries[index]);
+        const bool wifi_stopped = c64_stop_previous_wifi(&context->pending_stops.entries[index]);
         if (context->pending_stops.entries[index].wifi_only) {
-            c64_stop_queue_remove_at(&context->pending_stops, index);
+            if (wifi_stopped) {
+                c64_stop_queue_remove_at(&context->pending_stops, index);
+            } else if (c64_stop_queue_record_failure(&context->pending_stops, index,
+                                                     C64_PREVIOUS_DEVICE_STOP_ATTEMPTS)) {
+                C64_LOG_WARNING("Device switch: giving up stopping the Wi-Fi stream of %s",
+                                context->pending_stops.entries[index].host);
+                c64_stop_queue_remove_at(&context->pending_stops, index);
+            } else {
+                index++;
+            }
             continue;
         }
         const char *host = context->pending_stops.entries[index].host;
@@ -3074,7 +3161,10 @@ static void c64_process_previous_device_stops(struct c64_source *context)
         if (os_atomic_load_long(&context->retry_requested) && !(video_stopped && audio_stopped)) {
             return; // retried in full after the newer request
         }
-        if (video_stopped && audio_stopped) {
+        if (video_stopped && audio_stopped && !wifi_stopped) {
+            context->pending_stops.entries[index].wifi_only = true; // only this one is left
+        }
+        if (video_stopped && audio_stopped && wifi_stopped) {
             C64_LOG_INFO("Device switch: stopped %s", host);
             c64_stop_queue_remove_at(&context->pending_stops, index);
         } else if (c64_stop_queue_record_failure(&context->pending_stops, index, C64_PREVIOUS_DEVICE_STOP_ATTEMPTS)) {

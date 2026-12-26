@@ -25,10 +25,14 @@ bool c64_device_scan_same_subnet(uint32_t interface_address, uint8_t prefix, uin
  * probe timeout and still finish within the planned share of budget_ns. */
 size_t c64_device_scan_worker_count(size_t host_count, uint64_t budget_ns);
 /* Reads the hardware unique_id of the streaming-capable Ultimate at host via
- * GET /v1/info (sending X-Password when password is non-empty). Returns false
- * when the host does not answer, is not streaming-capable hardware, or reports
- * no unique_id. Blocking, bounded by timeout_ms; never call on the UI thread. */
-bool c64_device_fetch_unique_id(const char *host, uint16_t port, const char *password, long timeout_ms, char *out,
+ * GET /v1/info. The host may be any machine, so no password is sent. A device
+ * that wants one for /v1/info is asked through its ident service (UDP, port
+ * ident_port), which tells the unique_id without it. Returns false when the
+ * host does not answer, is not streaming-capable hardware, or reports no
+ * unique_id. Blocking, bounded by timeout_ms and C64_IDENT_TIMEOUT_MS; never
+ * call on the UI thread. */
+#define C64_IDENT_TIMEOUT_MS 300
+bool c64_device_fetch_unique_id(const char *host, uint16_t port, uint16_t ident_port, long timeout_ms, char *out,
                                 size_t out_size);
 /* A completed scan may update its starting selection only when the user did
  * not select another device while the scan was running, and either that device
@@ -61,6 +65,9 @@ void c64_device_scan_apply_results_for_test(const c64_device_t *devices, const s
  * context->device_discovery_in_progress before calling; completion clears it
  * and requests a properties refresh. */
 bool c64_device_scan_async(struct c64_source *context);
+/* Looks for the other address of the selected device. Never selects another
+ * device. */
+bool c64_device_scan_address_async(struct c64_source *context);
 /* Startup variant: after the initial sweep, retries only silent hosts once so
  * network interfaces that come up with OBS are still discovered. */
 bool c64_device_scan_startup_async(struct c64_source *context);

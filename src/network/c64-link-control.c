@@ -7,6 +7,8 @@ See <https://www.gnu.org/licenses/> for details.
 */
 #include "c64-link-control.h"
 
+#include "device/c64-device-scan.h"
+#include "device/c64-device.h"
 #include "c64-logging.h"
 #include "c64-network.h"
 #include "c64-rest-client.h"
@@ -27,10 +29,23 @@ See <https://www.gnu.org/licenses/> for details.
 // Packets of one NTSC picture.
 #define C64_LINK_PROBE_PACKETS 60
 #define C64_LINK_MAX_STREAMS 8
-// Time from the start of the wired stream to the question for the Wi-Fi address,
-// and to the next one when the device could not tell it.
-#define C64_LINK_LEARN_AFTER_NS (5ULL * 1000000000ULL)
-#define C64_LINK_LEARN_AGAIN_NS (300ULL * 1000000000ULL)
+// Bound of each request for the identity of a device.
+#define C64_LINK_IDENTITY_TIMEOUT_MS 1000L
+// Time from the start of the wired stream to the search for the other address,
+// between two searches, and their number for one device.
+#define C64_LINK_SEARCH_AFTER_NS (30ULL * 1000000000ULL)
+#define C64_LINK_SEARCH_AGAIN_NS (300ULL * 1000000000ULL)
+#define C64_LINK_SEARCHES 3
+// The worker looks at the link at most this often without another reason, and
+// this often while the status does not fit the running stream.
+#define C64_LINK_CHECK_MIN_NS 1000000000ULL
+#define C64_LINK_RECOVER_NS (5ULL * 1000000000ULL)
+// Repeated starts of a refused Wi-Fi sound beside a running picture.
+#define C64_LINK_SOUND_RETRY_MIN_NS (5ULL * 1000000000ULL)
+#define C64_LINK_SOUND_RETRY_MAX_NS (320ULL * 1000000000ULL)
+// Stops of a stream that is no longer used, 2, 4, 8, 16 and 32 s apart.
+#define C64_LINK_STOP_RETRY_NS (2ULL * 1000000000ULL)
+#define C64_LINK_STOP_ATTEMPTS 6
 // A picture or sound of the last second counts as arriving.
 #define C64_LINK_ARRIVING_NS 1000000000ULL
 // 1 % of the sound blocks of the 5 s between two statistics.
@@ -40,6 +55,13 @@ See <https://www.gnu.org/licenses/> for details.
 static c64_link_t c64_link_active(const struct c64_source *context)
 {
     return (c64_link_t)os_atomic_load_long(&context->active_link);
+}
+
+// The source is being closed: no request follows except those that stop its
+// streams.
+static bool c64_link_closing(const struct c64_source *context)
+{
+    return os_atomic_load_bool(&context->retry_shutting_down);
 }
 
 static bool c64_link_is_receive_only(const char *host)
@@ -78,6 +100,9 @@ static const char *c64_link_status_log(c64_link_status_t status)
         return "the device refused the password; enter its Network Password";
     case C64_LINK_STATUS_TAKE_OVER_FAILED:
         return "the device ended the Wi-Fi stream of the other receiver, but did not start this one";
+    case C64_LINK_STATUS_NO_ANSWER:
+        return "the device does not answer at its address, and no other address of it is confirmed; switch it on, "
+               "connect its cable, or enter its Wi-Fi address in C64U Host";
     default:
         return "not connected";
     }
@@ -105,6 +130,7 @@ static void c64_link_set_status(struct c64_source *context, c64_link_status_t st
 void c64_link_init(struct c64_source *context)
 {
     c64_stream_link_reset(&context->stream_link, context->connection);
+    context->sound_retry_wait_ns = C64_LINK_SOUND_RETRY_MIN_NS;
     os_atomic_set_long(&context->active_link, C64_LINK_NONE);
     os_atomic_set_long(&context->link_status, C64_LINK_STATUS_IDLE);
 }
@@ -158,30 +184,125 @@ static void c64_link_ip_text(uint32_t ip, char *text, size_t size)
     }
 }
 
+static bool c64_link_picture_arrives(const struct c64_source *context, uint64_t allowance_ns)
+{
+    return context->streaming && os_gettime_ns() - context->last_video_packet_time < allowance_ns;
+}
+
+// Writes the other addresses of the device that are known, without duplicates.
+static size_t c64_link_other_addresses(struct c64_source *context, char known[3][64])
+{
+    pthread_mutex_lock(&context->config_mutex);
+    const uint32_t addresses[3] = {context->wifi_sender_ip,
+                                   context->expected_peer_alt_ip_set ? context->expected_peer_alt_ip : 0,
+                                   context->learned_peer_ip_set ? context->learned_peer_ip : 0};
+    char configured[64];
+    snprintf(configured, sizeof(configured), "%s", context->ip_address);
+    pthread_mutex_unlock(&context->config_mutex);
+    size_t count = 0;
+    for (size_t i = 0; i < 3; i++) {
+        c64_link_ip_text(addresses[i], known[count], sizeof(known[count]));
+        bool wanted = known[count][0] && strcmp(known[count], configured) != 0;
+        for (size_t n = 0; n < count; n++) {
+            wanted = wanted && strcmp(known[count], known[n]) != 0;
+        }
+        count += wanted;
+    }
+    return count;
+}
+
+// Asks for the hardware identity, always without the password.
+static bool c64_link_read_identity(struct c64_source *context, const char *host, char *identity, size_t size)
+{
+    char unique_id[64];
+    return !c64_link_closing(context) &&
+           c64_device_fetch_unique_id(host, 0, (uint16_t)context->control_port, C64_LINK_IDENTITY_TIMEOUT_MS, unique_id,
+                                      sizeof(unique_id)) &&
+           c64_device_id_from_host(identity, size, unique_id, NULL);
+}
+
+// Remembers the identity of the device at the configured address. It is what
+// every other address is compared with.
+static bool c64_link_learn_identity(struct c64_source *context)
+{
+    char configured[64];
+    pthread_mutex_lock(&context->config_mutex);
+    const bool known = context->device_identity[0] != '\0';
+    snprintf(configured, sizeof(configured), "%s", context->ip_address);
+    pthread_mutex_unlock(&context->config_mutex);
+    char identity[sizeof(context->device_identity)];
+    if (known || !c64_link_read_identity(context, configured, identity, sizeof(identity))) {
+        return known;
+    }
+    pthread_mutex_lock(&context->config_mutex);
+    const bool current = !strcmp(context->ip_address, configured);
+    if (current) {
+        snprintf(context->device_identity, sizeof(context->device_identity), "%s", identity);
+    }
+    pthread_mutex_unlock(&context->config_mutex);
+    return current;
+}
+
+// The identity that another address has to show, empty while unknown. Call with
+// config_mutex held.
+static void c64_link_expected_identity(const struct c64_source *context, char *expected, size_t size)
+{
+    if (context->device_identity[0]) {
+        snprintf(expected, size, "%s", context->device_identity);
+        return;
+    }
+    // The profile of a discovered device is named after its identity. One that
+    // was entered by hand is named after its address, which proves nothing.
+    snprintf(expected, size, "%s", context->active_device_id);
+    const char *const hosts[2] = {context->hostname, context->ip_address};
+    for (size_t i = 0; i < 2; i++) {
+        char placeholder[sizeof(context->active_device_id)];
+        if (c64_device_id_from_host(placeholder, sizeof(placeholder), NULL, hosts[i]) &&
+            !strcmp(placeholder, expected)) {
+            expected[0] = '\0';
+        }
+    }
+}
+
+bool c64_link_is_our_device(struct c64_source *context, const char *address)
+{
+    char expected[sizeof(context->device_identity)];
+    char identity[sizeof(expected)];
+    pthread_mutex_lock(&context->config_mutex);
+    c64_link_expected_identity(context, expected, sizeof(expected));
+    pthread_mutex_unlock(&context->config_mutex);
+    return expected[0] && c64_link_read_identity(context, address, identity, sizeof(identity)) &&
+           !strcmp(identity, expected);
+}
+
 bool c64_link_select_host(struct c64_source *context)
 {
     char configured[64];
     char current[64];
-    char known[3][64];
     pthread_mutex_lock(&context->config_mutex);
     const bool automatic_host = context->connection != C64_CONNECTION_ETHERNET;
     const uint32_t control_port = context->control_port;
     snprintf(configured, sizeof(configured), "%s", context->ip_address);
     snprintf(current, sizeof(current), "%s", context->link_host);
-    c64_link_ip_text(context->wifi_sender_ip, known[0], sizeof(known[0]));
-    c64_link_ip_text(context->expected_peer_alt_ip_set ? context->expected_peer_alt_ip : 0, known[1], sizeof(known[1]));
-    c64_link_ip_text(context->learned_peer_ip_set ? context->learned_peer_ip : 0, known[2], sizeof(known[2]));
     pthread_mutex_unlock(&context->config_mutex);
+    char known[3][64];
+    const size_t count =
+        automatic_host && !c64_link_is_receive_only(configured) ? c64_link_other_addresses(context, known) : 0;
 
     const char *use = "";
-    if (automatic_host && !c64_link_is_receive_only(configured) && (known[0][0] || known[1][0] || known[2][0]) &&
-        !c64_link_reachable(configured, control_port)) {
-        use = current; // nothing answers: leave it as it is
-        for (size_t i = 0; i < 3; i++) {
-            if (known[i][0] && strcmp(known[i], configured) != 0 && c64_link_reachable(known[i], control_port)) {
-                use = known[i];
-                break;
+    if (count && !c64_link_reachable(configured, control_port)) {
+        for (size_t i = 0; i < count && !use[0] && !c64_link_closing(context); i++) {
+            const bool answers = c64_link_reachable(known[i], control_port);
+            // An address can belong to another device by now. Only a check of
+            // the identity opens it for requests, which carry the password.
+            if (answers ? c64_link_is_our_device(context, known[i]) ||
+                              (!strcmp(known[i], current) && c64_link_picture_arrives(context, C64_LINK_ARRIVING_NS))
+                        : !strcmp(known[i], current)) {
+                use = known[i]; // one in use that does not answer at all stays
             }
+        }
+        if (c64_link_closing(context)) {
+            return false;
         }
     }
     if (!strcmp(use, current)) {
@@ -195,32 +316,71 @@ bool c64_link_select_host(struct c64_source *context)
     }
     pthread_mutex_lock(&context->config_mutex);
     snprintf(context->link_host, sizeof(context->link_host), "%.63s", use);
+    if (use[0]) {
+        c64_link_expected_identity(context, context->link_identity, sizeof(context->link_identity));
+    }
     pthread_mutex_unlock(&context->config_mutex);
     return true;
 }
 
-static bool c64_link_picture_arrives(const struct c64_source *context, uint64_t allowance_ns)
+// The stream list names the address of every stream that runs over Wi-Fi.
+static void c64_link_note_wifi_address(struct c64_source *context, const c64_rest_stream_t *streams, size_t count)
 {
-    return context->streaming && os_gettime_ns() - context->last_video_packet_time < allowance_ns;
+    struct in_addr sender;
+    for (size_t i = 0; i < count; i++) {
+        if (streams[i].wifi && inet_pton(AF_INET, streams[i].source_ip, &sender) == 1) {
+            pthread_mutex_lock(&context->config_mutex);
+            if (!os_atomic_load_long(&context->link_device_changed)) {
+                context->wifi_sender_ip = sender.s_addr;
+            }
+            pthread_mutex_unlock(&context->config_mutex);
+            return;
+        }
+    }
 }
 
-// Plans the question for the Wi-Fi address of a device that streams over
-// Ethernet. Discovery finds both addresses of most devices, but not that of a
-// device with a password or in another subnet.
-static void c64_link_plan_learning(struct c64_source *context, uint64_t now_ns)
+static bool c64_link_read_streams(struct c64_source *context, c64_rest_stream_t *streams, size_t *count, long *status)
 {
-    pthread_mutex_lock(&context->config_mutex);
-    const bool known = context->wifi_sender_ip || context->expected_peer_alt_ip_set || context->learned_peer_ip_set;
-    pthread_mutex_unlock(&context->config_mutex);
-    if (!known && !context->wifi_address_asked && !context->link_probe_at_ns && context->rest_client &&
-        context->stream_control_transport != C64_STREAM_TRANSPORT_LEGACY) {
-        context->link_probe_at_ns = now_ns + C64_LINK_LEARN_AFTER_NS;
+    *count = 0;
+    if (status) {
+        *status = 0;
     }
+    if (c64_link_closing(context) ||
+        !c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, count, NULL, status)) {
+        return false;
+    }
+    c64_link_note_wifi_address(context, streams, *count);
+    return true;
 }
 
 void c64_link_unanswered(struct c64_source *context)
 {
     context->link_started_ns = 0;
+}
+
+void c64_link_no_answer(struct c64_source *context)
+{
+    c64_link_unanswered(context);
+    if (context->stream_link.connection != C64_CONNECTION_ETHERNET) {
+        c64_link_set_status(context, C64_LINK_STATUS_NO_ANSWER, 0);
+    }
+}
+
+static c64_link_status_t c64_link_running_status(c64_link_t active)
+{
+    return active == C64_LINK_WIFI ? C64_LINK_STATUS_WIFI : C64_LINK_STATUS_ETHERNET;
+}
+
+// Shown while the picture runs over Wi-Fi without its sound.
+static void c64_link_set_sound_refused(struct c64_source *context, bool refused)
+{
+    context->sound_retry_at_ns = 0;
+    if (!refused) {
+        context->sound_retry_wait_ns = C64_LINK_SOUND_RETRY_MIN_NS;
+    }
+    if (os_atomic_set_bool(&context->wifi_sound_refused, refused) != refused) {
+        c64_source_request_properties_refresh(context);
+    }
 }
 
 static void c64_link_started(struct c64_source *context, c64_link_t active)
@@ -235,17 +395,33 @@ static void c64_link_started(struct c64_source *context, c64_link_t active)
     }
     os_atomic_set_long(&context->active_link, active);
     c64_stream_link_started(&context->stream_link, active, now);
-    const bool automatic = context->stream_link.connection == C64_CONNECTION_AUTOMATIC;
-    if (previous != active || active == C64_LINK_WIFI) {
-        context->link_probe_at_ns = automatic ? context->stream_link.probe_at_ns : 0;
-    }
     if (active == C64_LINK_ETHERNET) {
-        context->ethernet_started = true;
-        if (automatic) {
-            c64_link_plan_learning(context, now);
+        c64_link_set_sound_refused(context, false);
+        if (!context->other_address_at_ns && !context->other_address_confirmed &&
+            context->other_address_searches < C64_LINK_SEARCHES) {
+            context->other_address_at_ns = now + C64_LINK_SEARCH_AFTER_NS;
         }
     }
-    c64_link_set_status(context, active == C64_LINK_WIFI ? C64_LINK_STATUS_WIFI : C64_LINK_STATUS_ETHERNET, 0);
+    c64_link_set_status(context, c64_link_running_status(active), 0);
+}
+
+static bool c64_link_start_wired_video(struct c64_source *context, const char *host, uint32_t control_port,
+                                       const char *video_dest)
+{
+    if (c64_link_closing(context)) {
+        return false;
+    }
+    // Noted before the request: a start whose answer is lost may run.
+    const bool started_before = context->ethernet_started;
+    context->ethernet_started = true;
+    if (c64_stream_control_to(context, host, control_port, true, 0, video_dest)) {
+        c64_link_started(context, C64_LINK_ETHERNET);
+        return true;
+    }
+    if (context->wired_start_status) {
+        context->ethernet_started = started_before;
+    }
+    return false;
 }
 
 bool c64_link_update(struct c64_source *context, const char *host, const char *video_dest, const char *audio_dest)
@@ -263,9 +439,10 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
     pthread_mutex_unlock(&context->config_mutex);
     if (device_changed || settings_changed) {
         c64_stream_link_reset(link, connection);
-        context->link_probe_at_ns = 0;
         if (device_changed) {
-            context->wifi_address_asked = false;
+            context->other_address_at_ns = 0;
+            context->other_address_searches = 0;
+            context->other_address_confirmed = false;
         }
         if (!context->streaming || active == C64_LINK_NONE) {
             return false;
@@ -273,10 +450,8 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
         // Automatic keeps the link that works; it finds Ethernet by itself.
         if (connection == C64_CONNECTION_AUTOMATIC && !device_changed) {
             c64_stream_link_started(link, active, now_ns);
-            context->link_probe_at_ns = active == C64_LINK_WIFI ? now_ns : 0;
-            link->probe_at_ns = context->link_probe_at_ns;
-            if (active == C64_LINK_ETHERNET) {
-                c64_link_plan_learning(context, now_ns);
+            if (active == C64_LINK_WIFI) {
+                link->probe_at_ns = now_ns;
             }
         }
         return c64_stream_link_next(link) == C64_LINK_WIFI || active != C64_LINK_ETHERNET;
@@ -290,6 +465,14 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
     }
     if (!context->streaming || active == C64_LINK_NONE) {
         return false;
+    }
+    if (c64_link_picture_arrives(context, c64_link_silence_threshold_ns(context, C64_LINK_ARRIVING_NS)) &&
+        (os_atomic_load_long(&context->link_status) != (long)c64_link_running_status(active) ||
+         c64_stream_link_next(link) != active)) {
+        // The picture goes on although a repeated start was refused or got no
+        // answer. Everything that belongs to a running stream applies again.
+        c64_stream_link_started(link, active, now_ns);
+        c64_link_set_status(context, c64_link_running_status(active), 0);
     }
     if (context->last_video_packet_time >= context->link_started_ns) {
         // Pictures have come since the last start. When they stop, the link in
@@ -322,8 +505,7 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
     if (active == C64_LINK_ETHERNET) {
         return c64_link_start_wifi_video(context, host, video_dest, audio_dest);
     }
-    if (c64_stream_control_to(context, host, context->control_port, true, 0, video_dest)) {
-        c64_link_started(context, C64_LINK_ETHERNET);
+    if (c64_link_start_wired_video(context, host, context->control_port, video_dest)) {
         return true;
     }
     (void)c64_link_take_refusal(context); // Wi-Fi goes on being asked for
@@ -404,14 +586,26 @@ static bool c64_link_same_host(const char *a, const char *b)
     return length == strcspn(b, ":") && !strncmp(a, b, length);
 }
 
+static bool c64_link_goes_to(const c64_rest_stream_t *stream, const char *video_dest, const char *audio_dest)
+{
+    return !strcmp(stream->receiver, stream->audio ? audio_dest : video_dest);
+}
+
+// Also after the port or the address of this computer has changed.
+static bool c64_link_is_own_stream(const struct c64_source *context, const c64_rest_stream_t *stream)
+{
+    return context->wifi_started && c64_link_goes_to(stream, context->wifi_video_dest, context->wifi_audio_dest);
+}
+
 // The other host that has a Wi-Fi stream of the device, or NULL. A stream of
 // `permitted` does not count.
-static const char *c64_link_other_receiver(const c64_rest_stream_t *streams, size_t count, const char *video_dest,
-                                           const char *audio_dest, const char *permitted)
+static const char *c64_link_other_receiver(const struct c64_source *context, const c64_rest_stream_t *streams,
+                                           size_t count, const char *video_dest, const char *audio_dest,
+                                           const char *permitted)
 {
     for (size_t i = 0; i < count; i++) {
-        if (streams[i].wifi && strcmp(streams[i].receiver, streams[i].audio ? audio_dest : video_dest) != 0 &&
-            !c64_link_same_host(streams[i].receiver, permitted)) {
+        if (streams[i].wifi && !c64_link_goes_to(&streams[i], video_dest, audio_dest) &&
+            !c64_link_same_host(streams[i].receiver, permitted) && !c64_link_is_own_stream(context, &streams[i])) {
             return streams[i].receiver;
         }
     }
@@ -432,9 +626,36 @@ static bool c64_link_request_wifi(struct c64_source *context, bool audio, const 
     return c64_rest_stream_start_wifi(context->rest_client, audio, destination, &options, NULL, status);
 }
 
+struct c64_wifi_ownership {
+    bool started;
+    char host[sizeof(((struct c64_source *)0)->wifi_host)];
+    char video_dest[C64_STREAM_DEST_MAX];
+    char audio_dest[C64_STREAM_DEST_MAX];
+};
+
+// Notes the Wi-Fi stream of this source. `before` takes the note that it
+// replaces, NULL when it is not needed.
+static void c64_link_own_wifi(struct c64_source *context, const char *host, const char *video_dest,
+                              const char *audio_dest, struct c64_wifi_ownership *before)
+{
+    if (before) {
+        before->started = context->wifi_started;
+        snprintf(before->host, sizeof(before->host), "%s", context->wifi_host);
+        snprintf(before->video_dest, sizeof(before->video_dest), "%s", context->wifi_video_dest);
+        snprintf(before->audio_dest, sizeof(before->audio_dest), "%s", context->wifi_audio_dest);
+    }
+    context->wifi_started = true;
+    snprintf(context->wifi_host, sizeof(context->wifi_host), "%s", host);
+    snprintf(context->wifi_video_dest, sizeof(context->wifi_video_dest), "%s", video_dest);
+    snprintf(context->wifi_audio_dest, sizeof(context->wifi_audio_dest), "%s", audio_dest);
+}
+
 static bool c64_link_start_wifi_video(struct c64_source *context, const char *host, const char *video_dest,
                                       const char *audio_dest)
 {
+    if (c64_link_closing(context)) {
+        return false;
+    }
     if (!context->rest_client || context->stream_control_transport == C64_STREAM_TRANSPORT_LEGACY) {
         return c64_link_wifi_refused(context, C64_LINK_STATUS_WIFI_NEEDS_REST, 0);
     }
@@ -447,7 +668,7 @@ static bool c64_link_start_wifi_video(struct c64_source *context, const char *ho
     c64_rest_stream_t streams[C64_LINK_MAX_STREAMS];
     size_t count = 0;
     long status = 0;
-    if (!c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, &status)) {
+    if (!c64_link_read_streams(context, streams, &count, &status)) {
         if (status == 0) {
             return c64_link_wifi_unanswered(context);
         }
@@ -457,49 +678,44 @@ static bool c64_link_start_wifi_video(struct c64_source *context, const char *ho
                                                                             : C64_LINK_STATUS_WIFI_FAILED,
                                      status);
     }
-    const char *other = c64_link_other_receiver(streams, count, video_dest, audio_dest, permitted);
+    const char *other = c64_link_other_receiver(context, streams, count, video_dest, audio_dest, permitted);
     if (other) {
         pthread_mutex_lock(&context->config_mutex);
         snprintf(context->wifi_other_receiver, sizeof(context->wifi_other_receiver), "%s", other);
         pthread_mutex_unlock(&context->config_mutex);
         return c64_link_wifi_refused(context, C64_LINK_STATUS_WIFI_IN_USE, 0);
     }
-    const bool take_over = c64_link_other_receiver(streams, count, video_dest, audio_dest, "") != NULL;
+    if (c64_link_closing(context)) {
+        return false;
+    }
+    const bool take_over = c64_link_other_receiver(context, streams, count, video_dest, audio_dest, "") != NULL;
     if (take_over) {
         C64_LOG_INFO("" LINK_LOG_PREFIX " taking the Wi-Fi stream over from %s", permitted);
     }
     c64_stream_control_expect_palette(context);
+    // Noted before the request: a start whose answer is lost may run.
+    struct c64_wifi_ownership before;
+    c64_link_own_wifi(context, host, video_dest, audio_dest, &before);
     if (!c64_link_request_wifi(context, false, video_dest, &status)) {
         if (status == 0) {
             return c64_link_wifi_unanswered(context);
         }
+        c64_link_own_wifi(context, before.host, before.video_dest, before.audio_dest, NULL);
+        context->wifi_started = before.started;
         // The device ends the running stream before it starts the new one.
         c64_link_status_t reason = c64_link_wifi_status(status);
-        if (take_over &&
-            c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, NULL) &&
+        if (take_over && c64_link_read_streams(context, streams, &count, NULL) &&
             !c64_link_find_stream(streams, count, true, false)) {
             reason = C64_LINK_STATUS_TAKE_OVER_FAILED;
         }
         return c64_link_wifi_refused(context, reason, status);
     }
-    context->wifi_started = true;
-    snprintf(context->wifi_host, sizeof(context->wifi_host), "%s", host);
-    snprintf(context->wifi_video_dest, sizeof(context->wifi_video_dest), "%s", video_dest);
-    snprintf(context->wifi_audio_dest, sizeof(context->wifi_audio_dest), "%s", audio_dest);
-
     // The stream comes from the Wi-Fi address of the device, which is not the
     // configured one when that is the wired address.
-    const c64_rest_stream_t *own = NULL;
-    if (c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, NULL)) {
-        own = c64_link_find_stream(streams, count, true, false);
-    }
-    struct in_addr sender;
-    pthread_mutex_lock(&context->config_mutex);
-    if (own && inet_pton(AF_INET, own->source_ip, &sender) == 1 &&
-        !os_atomic_load_long(&context->link_device_changed)) {
-        context->wifi_sender_ip = sender.s_addr;
-    }
-    pthread_mutex_unlock(&context->config_mutex);
+    (void)c64_link_read_streams(context, streams, &count, NULL);
+    // Asked while the configured address answers. Without it, the Wi-Fi address
+    // cannot be confirmed when the cable is pulled.
+    (void)c64_link_learn_identity(context);
     c64_link_started(context, C64_LINK_WIFI);
     return true;
 }
@@ -511,8 +727,7 @@ bool c64_link_start_video(struct c64_source *context, const char *host, uint32_t
         return c64_stream_control_to(context, host, control_port, true, 0, video_dest);
     }
     if (c64_stream_link_next(&context->stream_link) == C64_LINK_ETHERNET) {
-        if (c64_stream_control_to(context, host, control_port, true, 0, video_dest)) {
-            c64_link_started(context, C64_LINK_ETHERNET);
+        if (c64_link_start_wired_video(context, host, control_port, video_dest)) {
             return true;
         }
         c64_link_unanswered(context);
@@ -531,69 +746,133 @@ bool c64_link_start_video(struct c64_source *context, const char *host, uint32_t
 
 bool c64_link_start_audio(struct c64_source *context, const char *host, uint32_t control_port, const char *audio_dest)
 {
+    if (c64_link_closing(context)) {
+        return false;
+    }
     if (c64_link_active(context) != C64_LINK_WIFI) {
         return c64_stream_control_to(context, host, control_port, true, 1, audio_dest);
     }
     long status = 0;
     if (c64_link_request_wifi(context, true, audio_dest, &status)) {
+        c64_link_set_sound_refused(context, false);
         return true;
     }
-    return status == 0 ? c64_link_wifi_unanswered(context)
-                       : c64_link_wifi_refused(context, c64_link_wifi_status(status), status);
+    // The picture runs, or its silence is noticed by itself. The answer to the
+    // sound says nothing about the link, so only the sound is asked for again.
+    if (!os_atomic_load_bool(&context->wifi_sound_refused)) {
+        C64_LOG_WARNING("" LINK_LOG_PREFIX " the device did not start the sound over Wi-Fi (HTTP status %ld); trying "
+                        "again beside the picture",
+                        status);
+    }
+    c64_link_set_sound_refused(context, true);
+    context->sound_retry_at_ns = os_gettime_ns() + context->sound_retry_wait_ns;
+    if (context->sound_retry_wait_ns < C64_LINK_SOUND_RETRY_MAX_NS) {
+        context->sound_retry_wait_ns *= 2;
+    }
+    return true;
 }
 
-// Stops the streams of one link that go to these destinations. One that another
-// receiver has taken over goes on.
-static void c64_link_stop_own_streams(c64_rest_client_t *client, bool wifi, const char *video_dest,
-                                      const char *audio_dest)
+void c64_link_retry_sound(struct c64_source *context, const char *host, uint32_t control_port, const char *audio_dest)
+{
+    if (!context->streaming || c64_link_active(context) != C64_LINK_WIFI || !context->sound_retry_at_ns ||
+        os_gettime_ns() < context->sound_retry_at_ns) {
+        return;
+    }
+    if (c64_link_wifi_sound_arrives(context)) {
+        c64_link_set_sound_refused(context, false);
+        return;
+    }
+    c64_rest_stream_t streams[C64_LINK_MAX_STREAMS];
+    size_t count = 0;
+    if (c64_link_read_streams(context, streams, &count, NULL)) {
+        const c64_rest_stream_t *sound = c64_link_find_stream(streams, count, true, true);
+        if (sound && !c64_link_is_own_stream(context, sound)) {
+            context->sound_retry_at_ns = 0; // another receiver has it and keeps it
+            return;
+        }
+    }
+    (void)c64_link_start_audio(context, host, control_port, audio_dest);
+}
+
+bool c64_link_stop_own_streams(c64_rest_client_t *client, bool wifi, bool ethernet, const char *video_dest,
+                               const char *audio_dest, const volatile bool *cancel)
 {
     c64_rest_stream_t streams[C64_LINK_MAX_STREAMS];
     size_t count = 0;
-    if (!client || !c64_rest_stream_list(client, streams, C64_LINK_MAX_STREAMS, &count, NULL, NULL)) {
-        return; // the device is gone, and its stream with it
+    long status = 0;
+    if (!client) {
+        return true;
     }
-    for (int audio = 0; audio < 2; audio++) {
-        const c64_rest_stream_t *own = c64_link_find_stream(streams, count, wifi, audio != 0);
-        if (own && !strcmp(own->receiver, audio ? audio_dest : video_dest)) {
-            (void)(wifi ? c64_rest_stream_stop_wifi(client, audio != 0) : c64_rest_stream_stop(client, audio != 0));
+    if (!c64_rest_stream_list(client, streams, C64_LINK_MAX_STREAMS, &count, NULL, &status)) {
+        return status == 404; // firmware without the list has no streams over Wi-Fi
+    }
+    bool stopped = true;
+    for (size_t i = 0; i < count; i++) {
+        const c64_rest_stream_t *own = &streams[i];
+        if (cancel && os_atomic_load_bool(cancel)) {
+            return false;
+        }
+        if ((own->wifi ? wifi : ethernet) && c64_link_goes_to(own, video_dest, audio_dest)) {
+            stopped &= own->wifi ? c64_rest_stream_stop_wifi(client, own->audio)
+                                 : c64_rest_stream_stop(client, own->audio);
         }
     }
-}
-
-void c64_link_stop_wifi_streams(c64_rest_client_t *client, const char *video_dest, const char *audio_dest)
-{
-    c64_link_stop_own_streams(client, true, video_dest, audio_dest);
+    return stopped;
 }
 
 bool c64_link_stops_ethernet(const struct c64_source *context)
 {
-    return context->ethernet_started ||
-           (!context->wifi_started && context->stream_link.connection != C64_CONNECTION_WIFI);
+    return c64_link_active(context) != C64_LINK_WIFI && !context->wifi_started &&
+           (context->ethernet_started || context->stream_link.connection != C64_CONNECTION_WIFI);
 }
 
-void c64_link_stop_wifi(struct c64_source *context)
+// Stops streams of this source and forgets them once the device has confirmed
+// it. Otherwise they are tried again, a limited number of times.
+static void c64_link_stop(struct c64_source *context, bool wifi, bool ethernet, const volatile bool *cancel)
 {
-    if (context->wifi_started) {
-        context->wifi_started = false;
-        c64_link_stop_wifi_streams(context->rest_client, context->wifi_video_dest, context->wifi_audio_dest);
+    if (!wifi && !ethernet) {
+        context->stop_retry_at_ns = 0;
+        context->stop_attempts = 0;
+        return;
     }
+    if (!c64_link_stop_own_streams(context->rest_client, wifi, ethernet, context->wifi_video_dest,
+                                   context->wifi_audio_dest, cancel)) {
+        if (++context->stop_attempts < C64_LINK_STOP_ATTEMPTS) {
+            context->stop_retry_at_ns = os_gettime_ns() + (C64_LINK_STOP_RETRY_NS << (context->stop_attempts - 1));
+            return;
+        }
+        C64_LOG_WARNING("" LINK_LOG_PREFIX " the device did not confirm the end of its unused stream; giving up "
+                        "after %d attempts",
+                        C64_LINK_STOP_ATTEMPTS);
+    }
+    context->wifi_started = context->wifi_started && !wifi;
+    context->ethernet_started = context->ethernet_started && !ethernet;
+    context->stop_retry_at_ns = 0;
+    context->stop_attempts = 0;
+}
+
+void c64_link_stop_streams(struct c64_source *context)
+{
+    // A device that has streamed over Wi-Fi has the list, which tells for both
+    // links with one request what is still this source's own.
+    c64_link_stop(context, context->wifi_started, context->ethernet_started && !c64_link_stops_ethernet(context), NULL);
 }
 
 void c64_link_stop_unused(struct c64_source *context)
 {
-    const c64_link_t active = c64_link_active(context);
-    if (active == C64_LINK_ETHERNET) {
-        c64_link_stop_wifi(context);
-    } else if (active == C64_LINK_WIFI && context->ethernet_started) {
-        context->ethernet_started = false;
-        c64_link_stop_own_streams(context->rest_client, false, context->wifi_video_dest, context->wifi_audio_dest);
+    if (context->stop_retry_at_ns && os_gettime_ns() < context->stop_retry_at_ns) {
+        return;
     }
+    const c64_link_t active = c64_link_active(context);
+    c64_link_stop(context, context->wifi_started && active != C64_LINK_WIFI,
+                  context->ethernet_started && active != C64_LINK_ETHERNET && !c64_link_stops_ethernet(context),
+                  &context->retry_shutting_down); // closing the source stops them with short requests
 }
 
 void c64_link_stopped(struct c64_source *context)
 {
     os_atomic_set_long(&context->active_link, C64_LINK_NONE);
-    context->link_probe_at_ns = 0;
+    c64_link_set_sound_refused(context, false);
     const long status = os_atomic_load_long(&context->link_status);
     if (status == C64_LINK_STATUS_ETHERNET || status == C64_LINK_STATUS_WIFI) {
         c64_link_set_status(context, C64_LINK_STATUS_IDLE, 0);
@@ -602,7 +881,6 @@ void c64_link_stopped(struct c64_source *context)
 
 bool c64_link_probe_ethernet(struct c64_source *context)
 {
-    os_atomic_set_long(&context->link_probe_wanted, 0);
     struct c64_stream_link *link = &context->stream_link;
     if (!context->streaming || !context->rest_client ||
         !c64_stream_link_probe_due(link, c64_link_active(context), os_gettime_ns())) {
@@ -612,15 +890,24 @@ bool c64_link_probe_ethernet(struct c64_source *context)
     bool arrived = false;
     c64_rest_stream_t streams[C64_LINK_MAX_STREAMS];
     size_t count = 0;
-    bool free_to_try = c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, NULL);
-    if (free_to_try) {
+    bool try_it = c64_link_read_streams(context, streams, &count, NULL);
+    if (try_it) {
         // The wired stream has one receiver too; a start would take it away.
         const c64_rest_stream_t *running = c64_link_find_stream(streams, count, false, false);
-        free_to_try = !running || !strcmp(running->receiver, context->wifi_video_dest);
+        try_it = !running || !strcmp(running->receiver, context->wifi_video_dest);
     }
-    if (free_to_try && c64_rest_stream_probe(context->rest_client, context->wifi_video_dest)) {
+    if (try_it && !c64_link_closing(context)) {
+        const bool started_before = context->ethernet_started;
+        context->ethernet_started = true;
+        long status = 0;
+        if (!c64_rest_stream_probe(context->rest_client, context->wifi_video_dest, &status)) {
+            try_it = false;
+            if (status) {
+                context->ethernet_started = started_before;
+            }
+        }
         struct in_addr sender;
-        if (c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, NULL)) {
+        if (try_it && c64_link_read_streams(context, streams, &count, NULL)) {
             const c64_rest_stream_t *wired = c64_link_find_stream(streams, count, false, false);
             pthread_mutex_lock(&context->config_mutex);
             if (wired && context->expected_peer_ip_set && inet_pton(AF_INET, wired->source_ip, &sender) == 1 &&
@@ -630,82 +917,87 @@ bool c64_link_probe_ethernet(struct c64_source *context)
             }
             pthread_mutex_unlock(&context->config_mutex);
         }
-        for (int waited = 0; waited < C64_LINK_PROBE_WAIT_MS && !arrived; waited += C64_LINK_PROBE_SLICE_MS) {
-            if (os_atomic_load_bool(&context->retry_shutting_down) || os_atomic_load_long(&context->retry_requested)) {
+        for (int waited = 0; try_it && waited < C64_LINK_PROBE_WAIT_MS && !arrived; waited += C64_LINK_PROBE_SLICE_MS) {
+            if (c64_link_closing(context) || os_atomic_load_long(&context->retry_requested)) {
                 break;
             }
             os_sleep_ms(C64_LINK_PROBE_SLICE_MS);
             arrived = os_atomic_load_long(&context->wired_probe_packets) >= C64_LINK_PROBE_PACKETS;
         }
-        if (!arrived) {
-            c64_link_stop_own_streams(context->rest_client, false, context->wifi_video_dest, context->wifi_audio_dest);
+        if (!arrived && !c64_link_closing(context)) { // closing stops it with everything else
+            c64_link_stop_unused(context);
         }
     }
     c64_stream_link_probed(link, arrived, os_gettime_ns());
-    context->link_probe_at_ns = link->probe_at_ns;
     if (arrived) {
         C64_LOG_INFO("" LINK_LOG_PREFIX " Ethernet works again; changing over from Wi-Fi");
     }
     return arrived;
 }
 
-bool c64_link_learn_wifi_address(struct c64_source *context, const char *audio_dest, char *address, size_t size)
+bool c64_link_search_due(struct c64_source *context)
 {
     const uint64_t now = os_gettime_ns();
-    if (c64_link_active(context) != C64_LINK_ETHERNET || context->stream_link.connection != C64_CONNECTION_AUTOMATIC ||
-        !context->rest_client || !context->link_probe_at_ns || now < context->link_probe_at_ns) {
+    if (!context->other_address_at_ns || now < context->other_address_at_ns ||
+        c64_link_active(context) != C64_LINK_ETHERNET || context->stream_link.connection != C64_CONNECTION_AUTOMATIC) {
         return false;
     }
-    if (!c64_link_picture_arrives(context, C64_LINK_ARRIVING_NS)) {
-        context->link_probe_at_ns = now + C64_LINK_LEARN_AFTER_NS;
+    if (context->device_discovery_in_progress || !c64_link_picture_arrives(context, C64_LINK_ARRIVING_NS)) {
+        context->other_address_at_ns = now + C64_LINK_SEARCH_AFTER_NS;
         return false;
     }
-    context->link_probe_at_ns = 0;
-    context->wifi_address_asked = true;
-    c64_rest_stream_t streams[C64_LINK_MAX_STREAMS];
-    size_t count = 0;
-    long status = 0;
-    bool listed = c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, &status);
-    const c64_rest_stream_t *wifi = NULL;
-    if (listed) {
-        // Only the list tells the address, and only of a stream that runs. The
-        // sound needs the least data. A stream of another receiver tells it too.
-        wifi = c64_link_find_stream(streams, count, true, true);
-        wifi = wifi ? wifi : c64_link_find_stream(streams, count, true, false);
-        if (!wifi && c64_link_request_wifi(context, true, audio_dest, &status)) {
-            listed = c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, &status);
-            wifi = c64_link_find_stream(streams, listed ? count : 0, true, true);
-        }
-        // Also one that an earlier question left behind, because the list did not answer.
-        if (wifi && !strcmp(wifi->receiver, audio_dest)) {
-            c64_rest_stream_stop_wifi(context->rest_client, true);
+    context->other_address_searches++;
+    context->other_address_at_ns = context->other_address_searches < C64_LINK_SEARCHES ? now + C64_LINK_SEARCH_AGAIN_NS
+                                                                                       : 0;
+    // Discovery recognises the other address by the identity.
+    if (!c64_link_learn_identity(context)) {
+        return false;
+    }
+    char known[3][64];
+    const size_t count = c64_link_other_addresses(context, known);
+    for (size_t i = 0; i < count; i++) {
+        if (c64_link_is_our_device(context, known[i])) {
+            context->other_address_confirmed = true;
+            context->other_address_at_ns = 0;
+            return false;
         }
     }
-    struct in_addr sender;
-    bool learned = false;
-    if (wifi && inet_pton(AF_INET, wifi->source_ip, &sender) == 1) {
-        pthread_mutex_lock(&context->config_mutex);
-        learned = !os_atomic_load_long(&context->link_device_changed);
-        if (learned) {
-            context->wifi_sender_ip = sender.s_addr;
+    return !c64_link_closing(context);
+}
+
+static void c64_link_plan(uint64_t *next, uint64_t at_ns)
+{
+    if (at_ns && (!*next || at_ns < *next)) {
+        *next = at_ns;
+    }
+}
+
+void c64_link_plan_check(struct c64_source *context)
+{
+    const uint64_t now = os_gettime_ns();
+    const c64_link_t active = c64_link_active(context);
+    uint64_t next = 0;
+    if (context->streaming && active != C64_LINK_NONE) {
+        const bool automatic = context->stream_link.connection == C64_CONNECTION_AUTOMATIC;
+        if (active == C64_LINK_WIFI) {
+            c64_link_plan(&next, automatic ? context->stream_link.probe_at_ns : 0);
+            c64_link_plan(&next, context->sound_retry_at_ns);
+        } else if (automatic) {
+            c64_link_plan(&next, context->other_address_at_ns);
         }
-        pthread_mutex_unlock(&context->config_mutex);
-    } else if (status == 0 || status == 503) {
-        // No answer in time, or the device is not connected to Wi-Fi now.
-        context->wifi_address_asked = false;
-        context->link_probe_at_ns = now + C64_LINK_LEARN_AGAIN_NS;
+        c64_link_plan(&next, context->stop_retry_at_ns);
+        if (os_atomic_load_long(&context->link_status) != (long)c64_link_running_status(active) ||
+            c64_stream_link_next(&context->stream_link) != active) {
+            c64_link_plan(&next, now + C64_LINK_RECOVER_NS);
+        }
     }
-    if (learned) {
-        snprintf(address, size, "%s", wifi->source_ip);
-        C64_LOG_INFO("" LINK_LOG_PREFIX " the Wi-Fi address of the device is %s; it is used when Ethernet fails",
-                     address);
-    }
-    return learned;
+    context->link_check_at_ns = next && next < now + C64_LINK_CHECK_MIN_NS ? now + C64_LINK_CHECK_MIN_NS : next;
+    os_atomic_set_long(&context->link_probe_wanted, 0);
 }
 
 void c64_link_request_probe_if_due(struct c64_source *context, uint64_t now_ns)
 {
-    const uint64_t due = context->link_probe_at_ns;
+    const uint64_t due = context->link_check_at_ns;
     if (due && now_ns >= due && !os_atomic_load_long(&context->retry_in_progress) &&
         !os_atomic_load_long(&context->retry_requested) && !os_atomic_set_long(&context->link_probe_wanted, 1)) {
         c64_schedule_retry_task(context, C64_LINK_PROBE_REASON);
@@ -764,8 +1056,12 @@ const char *c64_link_status_text(struct c64_source *context, char *buffer, size_
         [C64_LINK_STATUS_WIFI_FAILED] = "LinkStatusWifiFailed",
         [C64_LINK_STATUS_PASSWORD] = "LinkStatusPassword",
         [C64_LINK_STATUS_TAKE_OVER_FAILED] = "LinkStatusTakeOverFailed",
+        [C64_LINK_STATUS_NO_ANSWER] = "LinkStatusNoAnswer",
     };
     const long status = os_atomic_load_long(&context->link_status);
+    if (status == C64_LINK_STATUS_WIFI && os_atomic_load_bool(&context->wifi_sound_refused)) {
+        return obs_module_text("LinkStatusWifiNoSound");
+    }
     if (status == C64_LINK_STATUS_WIFI && os_atomic_load_bool(&context->wifi_lossy)) {
         return obs_module_text("LinkStatusWifiLossy");
     }

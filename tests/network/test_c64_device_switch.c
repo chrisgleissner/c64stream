@@ -106,8 +106,9 @@ static int test_wifi_stream_of_the_previous_device(void)
     CHECK(c64_stop_queue_add(&queue, "c64u", 64, "", 0, NULL, 0));
     CHECK(c64_stop_queue_add(&queue, "u64", 64, "", 0, NULL, 0));
     CHECK(queue.entries[0].wifi_host[0] == '\0');
-    c64_stop_queue_set_wifi(&queue, "c64u", 64, "192.0.2.9", "192.0.2.1:11000", "192.0.2.1:11001", true);
+    c64_stop_queue_set_wifi(&queue, "c64u", 64, "192.0.2.9", "abcdef", "192.0.2.1:11000", "192.0.2.1:11001", true);
     CHECK(strcmp(queue.entries[0].wifi_host, "192.0.2.9") == 0);
+    CHECK(strcmp(queue.entries[0].wifi_identity, "abcdef") == 0);
     CHECK(strcmp(queue.entries[0].wifi_video_dest, "192.0.2.1:11000") == 0);
     CHECK(strcmp(queue.entries[0].wifi_audio_dest, "192.0.2.1:11001") == 0);
     CHECK(queue.entries[0].wifi_only);
@@ -118,9 +119,9 @@ static int test_wifi_stream_of_the_previous_device(void)
     CHECK(queue.entries[0].wifi_host[0] == '\0');
     CHECK(!queue.entries[0].wifi_only);
     // Unknown devices and ports are left alone.
-    c64_stop_queue_set_wifi(&queue, "c64u", 65, "192.0.2.9", "", "", true);
-    c64_stop_queue_set_wifi(&queue, "other", 64, "192.0.2.9", "", "", true);
-    c64_stop_queue_set_wifi(NULL, "c64u", 64, "192.0.2.9", "", "", true);
+    c64_stop_queue_set_wifi(&queue, "c64u", 65, "192.0.2.9", "", "", "", true);
+    c64_stop_queue_set_wifi(&queue, "other", 64, "192.0.2.9", "", "", "", true);
+    c64_stop_queue_set_wifi(NULL, "c64u", 64, "192.0.2.9", "", "", "", true);
     CHECK(queue.entries[0].wifi_host[0] == '\0' && queue.entries[1].wifi_host[0] == '\0');
     return 0;
 }

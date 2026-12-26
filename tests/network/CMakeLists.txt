@@ -434,10 +434,17 @@ add_test(NAME c64_wifi_start COMMAND test_c64_wifi_start)
 add_executable(
   test_c64_link_control
   test_c64_link_control.c
+  ${CMAKE_SOURCE_DIR}/src/device/c64-device.c
   ${CMAKE_SOURCE_DIR}/src/network/c64-link-control.c
   ${CMAKE_SOURCE_DIR}/src/network/c64-rest-client.c
   ${CMAKE_SOURCE_DIR}/src/network/c64-stream-control.c
   ${CMAKE_SOURCE_DIR}/src/network/c64-stream-link.c
+  ${CMAKE_SOURCE_DIR}/src/util/c64-file.c
+)
+# The test advances the clock itself to simulate minutes.
+target_compile_definitions(
+  test_c64_link_control
+  PRIVATE os_gettime_ns=test_gettime_ns os_sleep_ms=test_sleep_ms
 )
 target_include_directories(
   test_c64_link_control
@@ -494,6 +501,7 @@ set(
   c64_palette_follow
   c64_stream_control
   c64_wifi_audio
+  c64_wifi_start
   c64_stream_link
   c64_link_control
   c64_link_properties

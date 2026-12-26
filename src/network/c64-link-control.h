@@ -28,8 +28,13 @@ bool c64_link_apply_settings(struct c64_source *context, obs_data_t *settings);
 
 /* Any thread: the address for control requests. */
 void c64_link_control_host(struct c64_source *context, char *host, size_t host_size);
+/* Whether the device at this address has the identity of the configured one.
+ * Asks without the password. Nothing that carries the password may go to an
+ * address other than the configured one before. */
+bool c64_link_is_our_device(struct c64_source *context, const char *address);
 /* Uses another known address of the device while the configured one does not
- * answer. Returns true when the address for control requests changed. */
+ * answer and that one is confirmed. Returns true when the address for control
+ * requests changed. */
 bool c64_link_select_host(struct c64_source *context);
 
 /* Applies changed settings, a changed device and a silent link. Returns true
@@ -38,14 +43,16 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
 /* Tries Ethernet beside the running Wi-Fi stream. Returns true when its
  * picture arrives and the stream should start again over Ethernet. */
 bool c64_link_probe_ethernet(struct c64_source *context);
-/* Asks the device for its Wi-Fi address while Ethernet works, once, when it is
- * due and the address is not known. Returns true with the address. */
-bool c64_link_learn_wifi_address(struct c64_source *context, const char *audio_dest, char *address, size_t size);
+/* Whether discovery should look for the other address of the device now: while
+ * Ethernet works, a few times for each device, unless a known one is confirmed. */
+bool c64_link_search_due(struct c64_source *context);
 /* Whether the picture arrives over the link in use and goes to video_dest. */
 bool c64_link_stream_is_healthy(const struct c64_source *context, const char *video_dest);
 /* The device did not answer: the wait for the picture begins with the next
  * start that it accepts. */
 void c64_link_unanswered(struct c64_source *context);
+/* The same, when nothing at all answers at the address. */
+void c64_link_no_answer(struct c64_source *context);
 /* Whether the sound arrives over Wi-Fi, so that only the picture has to start
  * again. */
 bool c64_link_wifi_sound_arrives(const struct c64_source *context);
@@ -56,22 +63,31 @@ bool c64_link_take_refusal(struct c64_source *context);
  * refused over Ethernet goes over Wi-Fi at once when the setting allows it. */
 bool c64_link_start_video(struct c64_source *context, const char *host, uint32_t control_port, const char *video_dest,
                           const char *audio_dest);
+/* A refused Wi-Fi sound does not end the picture: c64_link_retry_sound asks for
+ * it again. */
 bool c64_link_start_audio(struct c64_source *context, const char *host, uint32_t control_port, const char *audio_dest);
-/* Stops the stream of the link that is not in use. */
+void c64_link_retry_sound(struct c64_source *context, const char *host, uint32_t control_port, const char *audio_dest);
+/* Stops the stream of the link that is not in use, again after a while when the
+ * device does not confirm it. */
 void c64_link_stop_unused(struct c64_source *context);
-/* Whether to stop the wired streams with the source. A source that only uses
- * Wi-Fi leaves them to whoever started them. */
+/* Whether to stop the wired streams without asking whose they are. Once Wi-Fi
+ * was used, c64_link_stop_streams stops the own ones only. */
 bool c64_link_stops_ethernet(const struct c64_source *context);
-/* Stops the Wi-Fi stream of this source, but not one that another receiver has
- * taken over. */
-void c64_link_stop_wifi(struct c64_source *context);
-/* The same for a device that was switched away from, with a client of its own. */
-void c64_link_stop_wifi_streams(c64_rest_client_t *client, const char *video_dest, const char *audio_dest);
+/* Stops the Wi-Fi stream of this source and, once Wi-Fi was used, its wired one,
+ * but not one that another receiver has taken over. */
+void c64_link_stop_streams(struct c64_source *context);
+/* The same for a device that was switched away from, with a client of its own.
+ * Returns true when the device has confirmed that none is left. `cancel`, if not
+ * NULL, ends the sequence between two requests. */
+bool c64_link_stop_own_streams(c64_rest_client_t *client, bool wifi, bool ethernet, const char *video_dest,
+                               const char *audio_dest, const volatile bool *cancel);
 /* The stream has ended or the device does not answer. */
 void c64_link_stopped(struct c64_source *context);
 
-/* Processor thread: asks the worker to try Ethernet, or to learn the Wi-Fi
- * address, when it is time. */
+/* Retry worker, at the end of every run: when it has to run again for the link
+ * without another reason. The only timer that the processor thread reads. */
+void c64_link_plan_check(struct c64_source *context);
+/* Processor thread: wakes the worker at that time. */
 void c64_link_request_probe_if_due(struct c64_source *context, uint64_t now_ns);
 /* Processor thread: how long the picture may stay away before a retry. */
 uint64_t c64_link_silence_threshold_ns(const struct c64_source *context, uint64_t threshold_ns);
@@ -85,5 +101,7 @@ void c64_link_take_over(struct c64_source *context);
 
 /* Reason of a retry that must not disturb a stream that runs. */
 #define C64_LINK_PROBE_REASON "check the other connection"
+/* Bound of each request of a source that is being closed. */
+#define C64_LINK_CLOSING_TIMEOUT_MS 1000L
 
 #endif /* C64_LINK_CONTROL_H */

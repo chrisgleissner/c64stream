@@ -19,13 +19,18 @@ typedef struct {
     int wifi_status;   // answer to a Wi-Fi start, 200 to run it
     int audio_status;  // answer to a Wi-Fi start of the sound, 0 to use wifi_status
     int list_status;   // answer to the list, 0 for the normal one
+    int stop_status;   // answer to a stop, 0 for the normal one
     bool stops_first;  // a Wi-Fi start that is refused has ended the running stream
+    bool answers_lost; // every request is carried out, but its answer does not arrive
+    bool lost;         // the same for the request in progress
     // Observations, under lock
     char receiver[2][2][64]; // by link and kind, empty while stopped
     char log[4096];          // one request a line
     int requests;
     // Called with the lock held when a wired picture starts.
     void (*on_wired_video)(void *opaque);
+    // Called with the lock held at every request.
+    void (*on_request)(void *opaque);
     void *opaque;
     // Plumbing
     socket_t http;
@@ -74,6 +79,9 @@ static int fake_wifi_handle(fake_wifi_device_t *device, const char *method, char
         return 404;
     }
     if (strstr(path, ":stop")) {
+        if (device->stop_status) {
+            return device->stop_status;
+        }
         device->receiver[link][kind][0] = '\0';
         return 200;
     }
@@ -118,14 +126,21 @@ static void *fake_wifi_main(void *opaque)
             const size_t used = strlen(device->log);
             snprintf(device->log + used, sizeof(device->log) - used, "%s %s\n", method, path);
             const int status = fake_wifi_handle(device, method, path, body, sizeof(body));
+            device->lost = device->answers_lost;
+            if (device->on_request) {
+                device->on_request(device->opaque);
+            }
+            const bool lost = device->lost;
             pthread_mutex_unlock(&device->lock);
             char header[200];
             snprintf(header, sizeof(header),
                      "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
                      "Connection: close\r\n\r\n",
                      status, strlen(body));
-            fake_send(client, header, strlen(header));
-            fake_send(client, body, strlen(body));
+            if (!lost) {
+                fake_send(client, header, strlen(header));
+                fake_send(client, body, strlen(body));
+            }
         }
         close(client);
     }

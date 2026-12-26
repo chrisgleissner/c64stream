@@ -490,9 +490,11 @@ struct c64_source {
     char wifi_other_receiver[64];       // who has the Wi-Fi stream; under config_mutex
     volatile uint32_t wifi_sender_ip;   // address the Wi-Fi stream comes from, 0 while unknown (network byte order)
     volatile long wired_probe_packets;  // wired packets that arrived while Wi-Fi was in use
-    volatile uint64_t link_probe_at_ns; // next check of the other link, 0 for none
+    volatile uint64_t link_check_at_ns; // next run of the worker for the link, 0 for none; see c64_link_plan_check
     uint64_t link_started_ns;           // first accepted start since the last picture, 0 for none; retry worker only
     volatile bool wifi_lossy;           // the Wi-Fi stream loses packets now
+    volatile bool wifi_sound_refused;   // the picture runs over Wi-Fi, and the device did not start its sound
+    char device_identity[64];           // id of the device at ip_address, empty while unknown; under config_mutex
     // Losses of the Wi-Fi stream, counted by the receive threads.
     volatile long wifi_video_packets_lost;
     volatile long wifi_pictures_lost;
@@ -504,16 +506,25 @@ struct c64_source {
     // Retry worker only.
     struct c64_stream_link stream_link;
     char wifi_take_over_now[64]; // permission for the start of this attempt
-    bool wifi_address_asked;     // the Wi-Fi address of this device was asked for
-    long wired_start_status;     // HTTP status that refused the last wired start, 0 for none
-    bool wifi_started;           // this source started the Wi-Fi stream on wifi_host
-    bool ethernet_started;       // this source started the wired stream
+    uint64_t sound_retry_at_ns;  // next start of a refused Wi-Fi sound, 0 for none
+    uint64_t sound_retry_wait_ns;
+    uint64_t stop_retry_at_ns; // next stop of a stream that is not used, 0 for none
+    int stop_attempts;
+    uint64_t other_address_at_ns; // next search for the other address of the device, 0 for none
+    int other_address_searches;
+    bool other_address_confirmed; // a known one belongs to this device
+    long wired_start_status;      // HTTP status that refused the last wired start, 0 for none
+    // Streams that may run for this source: noted before the start, cleared
+    // once the device has confirmed the stop.
+    bool wifi_started; // on wifi_host
+    bool ethernet_started;
     char wifi_host[64];
     char wifi_video_dest[C64_STREAM_DEST_MAX];
     char wifi_audio_dest[C64_STREAM_DEST_MAX];
     // Address that control requests go to while the configured one does not
     // answer, empty otherwise. Under config_mutex.
     char link_host[64];
+    char link_identity[64]; // identity that link_host has shown; kept for the stop of that device
     uint64_t stream_rest_demoted_until_ns;
     volatile long rest_rebuild_pending;
     // Set for the whole of c64_start_streaming, which leaves `streaming` false

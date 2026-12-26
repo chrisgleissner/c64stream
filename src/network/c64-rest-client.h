@@ -126,7 +126,7 @@ bool c64_rest_stream_list(c64_rest_client_t *client, c64_rest_stream_t *streams,
                           c64_rest_outcome_t *outcome, long *status);
 bool c64_rest_parse_streams(const char *json, c64_rest_stream_t *streams, size_t max_streams, size_t *count);
 /* Starts the picture over Ethernet to find out whether it arrives. */
-bool c64_rest_stream_probe(c64_rest_client_t *client, const char *destination);
+bool c64_rest_stream_probe(c64_rest_client_t *client, const char *destination, long *status);
 bool c64_rest_stream_start_wifi(c64_rest_client_t *client, bool audio, const char *destination,
                                 const c64_rest_wifi_options_t *options, c64_rest_outcome_t *outcome, long *status);
 bool c64_rest_stream_stop_wifi(c64_rest_client_t *client, bool audio);

@@ -71,6 +71,7 @@ typedef struct {
     bool control_enabled;
     volatile bool stop;
     volatile long requests;
+    volatile bool password_seen; // some request carried one
     pthread_t thread;
 } fake_device_t;
 
@@ -141,6 +142,7 @@ static void serve_http(fake_device_t *fake, socket_t client)
     if (index <= fake->slow_requests && fake->delay_ms) {
         os_sleep_ms(fake->delay_ms);
     }
+    fake->password_seen = fake->password_seen || strstr(request, "X-Password") != NULL;
     int status = fake->status;
     const char *body = fake->body ? fake->body : "";
     if (fake->password) {
@@ -318,13 +320,6 @@ static bool test_password_protected_device(void)
                           .control_enabled = true};
     CHECK(fake_start(&fake));
     scan_fake(&fake, LOOPBACK, 1);
-    // The identity fetch used by sender adoption sends the password.
-    char unique_id[64];
-    char ignored[64];
-    const bool with_password =
-        c64_device_fetch_unique_id("127.0.0.1", fake.http_port, "secret", 1000, unique_id, sizeof(unique_id));
-    const bool without_password =
-        c64_device_fetch_unique_id("127.0.0.1", fake.http_port, "", 1000, ignored, sizeof(ignored));
     fake_stop(&fake);
     // Discovered without its unique_id, so it is keyed by address and labelled.
     CHECK(c64_device_registry_count() == 1);
@@ -332,9 +327,97 @@ static bool test_password_protected_device(void)
     CHECK(strcmp(device->id, "127-0-0-1") == 0);
     CHECK(strstr(device->name, "Password") != NULL);
     CHECK(!c64_device_profile_is_identified(device));
-    CHECK(with_password);
+    return true;
+}
+
+// The ident service of a device, for one question.
+typedef struct {
+    socket_t sock;
+    uint16_t port;
+    const char *product;
+    const char *text;   // your_string of the answer, NULL for the one of the question
+    bool other_address; // the answer comes from another address of the device
+    pthread_t thread;
+} fake_ident_t;
+
+static void *ident_main(void *opaque)
+{
+    fake_ident_t *ident = opaque;
+    char question[64] = {0};
+    struct sockaddr_in from = {0};
+    socklen_t length = sizeof(from);
+    if (!wait_readable(ident->sock, 3000) ||
+        recvfrom(ident->sock, question, sizeof(question) - 1, 0, (struct sockaddr *)&from, &length) < 4 ||
+        strncmp(question, "json", 4) != 0) {
+        return NULL;
+    }
+    char answer[512];
+    snprintf(answer, sizeof(answer),
+             "{\n  \"product\" : \"%s\",\n  \"your_string\" : \"%s\",\n  \"password_protected\" : true,\n"
+             "  \"unique_id\" : \"5D0464\"\n}",
+             ident->product, ident->text ? ident->text : question + 4);
+    socket_t out = ident->other_address ? socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) : ident->sock;
+    sendto(out, answer, (int)strlen(answer), 0, (struct sockaddr *)&from, sizeof(from));
+    if (out != ident->sock) {
+        close(out);
+    }
+    return NULL;
+}
+
+// Whether a device at a changed address is the same is asked without the
+// password, because the address can belong to anybody.
+static bool test_identity_is_read_without_the_password(void)
+{
+    static const struct {
+        const char *product; // of the ident service, NULL when it is off
+        const char *text;
+        bool other_address;
+        bool known;
+    } cases[] = {
+        {"C64 Ultimate", NULL, false, true},
+        {"C64 Ultimate", NULL, true, true},
+        {"C64 Ultimate", "someone else's", false, false}, // the answer to another question
+        {"Printer", NULL, false, false},
+        {NULL, NULL, false, false},
+    };
+    char unique_id[64];
+    fake_device_t open_device = {.mode = FAKE_REPLY, .status = 200, .body = C64U_INFO};
+    CHECK(fake_start(&open_device));
+    CHECK(c64_device_fetch_unique_id("127.0.0.1", open_device.http_port, 9, 1000, unique_id, sizeof(unique_id)));
     CHECK(strcmp(unique_id, "5D0464") == 0);
-    CHECK(!without_password);
+    fake_stop(&open_device);
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        fake_device_t fake = {.mode = FAKE_REPLY, .status = 200, .body = C64U_INFO, .password = "secret"};
+        CHECK(fake_start(&fake));
+        fake_ident_t ident = {.product = cases[i].product,
+                              .text = cases[i].text,
+                              .other_address = cases[i].other_address};
+        ident.sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        struct sockaddr_in address = {0};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof(address);
+        CHECK(bind(ident.sock, (struct sockaddr *)&address, sizeof(address)) == 0);
+        CHECK(getsockname(ident.sock, (struct sockaddr *)&address, &length) == 0);
+        ident.port = ntohs(address.sin_port);
+        if (ident.product) {
+            CHECK(pthread_create(&ident.thread, NULL, ident_main, &ident) == 0);
+        }
+        const uint64_t start = os_gettime_ns();
+        const bool known =
+            c64_device_fetch_unique_id("127.0.0.1", fake.http_port, ident.port, 1000, unique_id, sizeof(unique_id));
+        const uint64_t elapsed_ms = (os_gettime_ns() - start) / 1000000ULL;
+        if (ident.product) {
+            pthread_join(ident.thread, NULL);
+        }
+        close(ident.sock);
+        fake_stop(&fake);
+        CHECK(known == cases[i].known);
+        CHECK(!known || strcmp(unique_id, "5D0464") == 0);
+        CHECK(elapsed_ms < C64_IDENT_TIMEOUT_MS + 1000);
+        CHECK(!fake.password_seen);
+    }
     return true;
 }
 
@@ -575,6 +658,7 @@ int main(void)
         {"control_port_required", test_control_port_required},
         {"foreign_servers_rejected", test_foreign_servers_rejected},
         {"password_protected_device", test_password_protected_device},
+        {"identity_is_read_without_the_password", test_identity_is_read_without_the_password},
         {"unresponsive_host_is_bounded", test_unresponsive_host_is_bounded},
         {"truncated_response_rejected", test_truncated_response_rejected},
         {"oversized_response_accepted", test_oversized_response_accepted},

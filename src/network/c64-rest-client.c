@@ -903,14 +903,14 @@ static bool c64_rest_quiet_request(c64_rest_client_t *client, const char *method
     return ok;
 }
 
-bool c64_rest_stream_probe(c64_rest_client_t *client, const char *destination)
+bool c64_rest_stream_probe(c64_rest_client_t *client, const char *destination, long *status)
 {
     char query[96];
     if (!client || !destination || snprintf(query, sizeof(query), "ip=%s", destination) >= (int)sizeof(query)) {
         return false;
     }
     return c64_rest_quiet_request(client, "PUT", "/v1/streams/video:start", query, C64_REST_STREAM_CONTROL_TIMEOUT_MS,
-                                  NULL, NULL, NULL);
+                                  NULL, NULL, status);
 }
 
 bool c64_rest_stream_start_wifi(c64_rest_client_t *client, bool audio, const char *destination,

@@ -14,6 +14,7 @@ See <https://www.gnu.org/licenses/> for details.
 #endif
 
 #include "c64-link-control.h"
+#include "device/c64-device-scan.h"
 #include "c64-ingest-filter.h"
 #include "c64-rest-client.h"
 #include "c64-stream-control.h"
@@ -39,12 +40,43 @@ bool c64_debug_logging = false;
         printf("OK\n");                             \
     } while (0)
 
+// --- A clock that the tests can advance (see CMakeLists.txt). ---
+
+#undef os_gettime_ns
+#undef os_sleep_ms
+EXPORT uint64_t os_gettime_ns(void);
+EXPORT void os_sleep_ms(uint32_t duration);
+
+static uint64_t g_advanced_ns;
+
+uint64_t test_gettime_ns(void)
+{
+    return os_gettime_ns() + g_advanced_ns;
+}
+
+void test_sleep_ms(uint32_t duration)
+{
+    g_advanced_ns += duration * 1000000ULL;
+}
+
+static void os_sleep_ms_real(uint32_t duration)
+{
+    os_sleep_ms(duration);
+}
+
+#define os_gettime_ns test_gettime_ns
+#define os_sleep_ms test_sleep_ms
+
 // --- What the plugin provides otherwise. ---
 
 static int g_scheduled;
 static int g_refreshes;
 static int g_legacy_calls;
 static char g_reachable[128]; // addresses that answer, separated by spaces
+static char g_foreign[64];    // address that another device has now
+static bool g_no_identity;    // no device tells its identity
+static int g_identity_questions;
+static int g_searches;
 
 void c64_schedule_retry_task(struct c64_source *context, const char *reason)
 {
@@ -77,6 +109,15 @@ bool c64_test_connectivity_any(const char *host, const uint32_t *ports, size_t p
     return strstr(g_reachable, host) != NULL;
 }
 
+bool c64_device_fetch_unique_id(const char *host, uint16_t port, uint16_t ident_port, long timeout_ms, char *out,
+                                size_t out_size)
+{
+    assert(port == 0 && ident_port == 64 && timeout_ms > 0);
+    g_identity_questions++;
+    snprintf(out, out_size, "%s", !strcmp(host, g_foreign) ? "0BAD00" : "ABCDEF");
+    return !g_no_identity && strstr(g_reachable, host) != NULL;
+}
+
 const char *obs_module_text(const char *key)
 {
     return key;
@@ -90,7 +131,9 @@ static struct c64_source *g_ctx;
 static void set_up_with(c64_connection_t connection)
 {
     assert(fake_wifi_start(&g_device));
-    g_scheduled = g_refreshes = g_legacy_calls = 0;
+    g_scheduled = g_refreshes = g_legacy_calls = g_identity_questions = g_searches = 0;
+    g_foreign[0] = '\0';
+    g_no_identity = false;
     snprintf(g_reachable, sizeof(g_reachable), "%s", HOST);
     g_ctx = calloc(1, sizeof(*g_ctx));
     pthread_mutex_init(&g_ctx->config_mutex, NULL);
@@ -173,6 +216,75 @@ static void outage_for(uint64_t ns)
 {
     g_ctx->last_video_packet_time = os_gettime_ns() - ns;
     g_ctx->link_started_ns = g_ctx->last_video_packet_time - 60 * S;
+}
+
+// The end of a stream, as in c64_abort_stream_start and c64_stop_streaming_to.
+static void stop_streams(void)
+{
+    if (c64_link_stops_ethernet(g_ctx)) {
+        g_ctx->ethernet_started = !c64_stream_control_stop_all_to(g_ctx, HOST, 64) && g_ctx->ethernet_started;
+    } else {
+        c64_link_stop_streams(g_ctx);
+    }
+    c64_link_stopped(g_ctx);
+    g_ctx->streaming = false;
+}
+
+// One run of the retry worker, with the steps of c64_run_retry.
+static void worker(void)
+{
+    const bool probe_only = g_ctx->link_probe_wanted != 0;
+    char host[64];
+    c64_link_select_host(g_ctx);
+    c64_link_control_host(g_ctx, host, sizeof(host));
+    bool again = c64_link_update(g_ctx, host, VIDEO_DEST, AUDIO_DEST);
+    again = c64_link_probe_ethernet(g_ctx) || again;
+    bool done = false;
+    if (!again) {
+        c64_link_retry_sound(g_ctx, host, 64, AUDIO_DEST);
+        g_searches += c64_link_search_due(g_ctx);
+        done = probe_only && c64_link_stream_is_healthy(g_ctx, VIDEO_DEST);
+    }
+    if (!done && !g_ctx->retry_shutting_down) {
+        const bool fresh = again || !g_ctx->streaming;
+        if (!strstr(g_reachable, host)) {
+            if (fresh) {
+                c64_link_stopped(g_ctx);
+                g_ctx->streaming = false;
+            }
+            c64_link_no_answer(g_ctx);
+        } else {
+            const bool started = c64_link_start_video(g_ctx, host, 64, VIDEO_DEST, AUDIO_DEST);
+            g_ctx->streaming = g_ctx->streaming || started;
+            const bool sound =
+                started && (c64_link_wifi_sound_arrives(g_ctx) || c64_link_start_audio(g_ctx, host, 64, AUDIO_DEST));
+            if (fresh && !sound) {
+                stop_streams();
+            }
+        }
+    }
+    if (!g_ctx->retry_shutting_down) {
+        c64_link_stop_unused(g_ctx);
+    }
+    c64_link_plan_check(g_ctx);
+}
+
+// Seconds with a picture, while the processor thread wakes the worker when it is
+// time.
+static void run_for(int seconds, bool sound)
+{
+    for (int second = 0; second < seconds; second++) {
+        g_advanced_ns += S;
+        g_ctx->last_video_packet_time = os_gettime_ns();
+        if (sound) {
+            g_ctx->last_audio_packet_time = os_gettime_ns();
+        }
+        const int before = g_scheduled;
+        c64_link_request_probe_if_due(g_ctx, os_gettime_ns());
+        if (g_scheduled != before) {
+            worker();
+        }
+    }
 }
 
 // --- Choice of the link. ---
@@ -279,12 +391,44 @@ static void failures_are_told_apart(void)
     }
 }
 
-static void failed_sound_start_is_reported(void)
+static bool text_is(const char *key)
+{
+    char text[128];
+    return !strcmp(c64_link_status_text(g_ctx, text, sizeof(text)), key);
+}
+
+// The picture stays when the device does not start the sound. The sound is
+// asked for again, less and less often.
+static void a_refused_sound_does_not_end_the_picture(void)
 {
     set_up_with(C64_CONNECTION_WIFI);
     FAKE_SET(&g_device, audio_status, 503);
-    assert(!start_streams());
-    assert(status_is(C64_LINK_STATUS_WIFI_DOWN));
+    assert(start_streams());
+    assert(g_ctx->active_link == C64_LINK_WIFI && receives(FAKE_WIFI, FAKE_VIDEO, VIDEO_DEST));
+    assert(text_is("LinkStatusWifiNoSound"));
+    fake_wifi_clear_log(&g_device);
+    c64_link_plan_check(g_ctx);
+    run_for(600, false);
+    assert(fake_wifi_logged(&g_device, "video:start") == 0);
+    assert(fake_wifi_logged(&g_device, "audio:start_wifi") == 6); // after 5, 15, 35, 75, 155 and 315 s
+    FAKE_SET(&g_device, audio_status, 0);
+    run_for(321, false);
+    assert(receives(FAKE_WIFI, FAKE_AUDIO, AUDIO_DEST));
+    assert(text_is("LinkStatusWifi"));
+    tear_down();
+}
+
+// A sound that another receiver has taken stays there.
+static void a_refused_sound_is_not_taken_back(void)
+{
+    set_up_with(C64_CONNECTION_WIFI);
+    FAKE_SET(&g_device, audio_status, 503);
+    assert(start_streams());
+    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, "192.0.2.99:11001");
+    FAKE_SET(&g_device, audio_status, 0);
+    c64_link_plan_check(g_ctx);
+    run_for(60, false);
+    assert(receives(FAKE_WIFI, FAKE_AUDIO, "192.0.2.99:11001"));
     tear_down();
 }
 
@@ -518,10 +662,11 @@ static void a_stream_that_was_taken_from_us_is_left_alone(void)
         assert(strstr(c64_link_status_text(g_ctx, text, sizeof(text)), other[0]));
         switch (i) {
         case 0: // the source is closed
-            c64_link_stop_wifi(g_ctx);
+            c64_link_stop_streams(g_ctx);
             break;
         case 1: // another device is selected, with a client for the old one
-            c64_link_stop_wifi_streams(g_ctx->rest_client, g_ctx->wifi_video_dest, g_ctx->wifi_audio_dest);
+            c64_link_stop_own_streams(g_ctx->rest_client, true, false, g_ctx->wifi_video_dest, g_ctx->wifi_audio_dest,
+                                      NULL);
             break;
         case 2: // the stream goes over to Ethernet
             FAKE_SET(&g_device, wired_status, 200);
@@ -560,19 +705,76 @@ static void a_wired_stream_that_was_taken_from_us_is_left_alone(void)
 
 // A device that accepts the connection but does not answer holds up the end of
 // a source for one request, not for one per stream.
-static void stopping_does_not_wait_long_for_an_answer(void)
+static bool nothing_left(void)
 {
-    set_up_with(C64_CONNECTION_WIFI);
-    assert(start_streams());
-    uint16_t port = 0;
-    const socket_t silent = fake_listen(&port);
-    char url[64];
-    snprintf(url, sizeof(url), "http://127.0.0.1:%u", port);
-    c64_rest_client_retarget(g_ctx->rest_client, url, NULL);
-    const uint64_t begin = os_gettime_ns();
-    c64_link_stop_wifi(g_ctx);
-    assert(os_gettime_ns() - begin < 2500 * (S / 1000));
-    close(silent);
+    return receives(FAKE_WIFI, FAKE_VIDEO, "") && receives(FAKE_WIFI, FAKE_AUDIO, "");
+}
+
+static int g_close_after;  // requests until the source is closed, 0 for never
+static size_t g_closed_at; // in the log
+
+static void close_the_source(void *opaque)
+{
+    (void)opaque;
+    if (g_close_after && --g_close_after == 0) {
+        g_closed_at = strlen(g_device.log);
+        os_atomic_set_bool(&g_ctx->retry_shutting_down, true);
+    }
+}
+
+static void *close_soon(void *opaque)
+{
+    os_sleep_ms_real(100);
+    os_atomic_set_bool(&g_ctx->retry_shutting_down, true);
+    *(uint64_t *)opaque = os_gettime_ns();
+    return NULL;
+}
+
+// OBS waits for a source that is being closed: for the request in progress, and
+// for the ones that stop its streams. doc/internals/wifi-streams.md states about 5 s.
+static void closing_does_not_wait_long_for_an_answer(void)
+{
+    for (int wifi = 0; wifi < 2; wifi++) {
+        set_up_with(wifi ? C64_CONNECTION_WIFI : C64_CONNECTION_AUTOMATIC);
+        assert(start_streams());
+        uint16_t port = 0;
+        const socket_t silent = fake_listen(&port);
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u", port);
+        c64_rest_client_retarget(g_ctx->rest_client, url, NULL);
+        g_ctx->stream_link.wifi_retry_at_ns = 0;
+        uint64_t closed_at = 0;
+        pthread_t closer;
+        assert(pthread_create(&closer, NULL, close_soon, &closed_at) == 0);
+        worker();
+        pthread_join(closer, NULL);
+        // As c64_stop_streaming_to.
+        c64_rest_client_set_timeout_cap(g_ctx->rest_client, C64_LINK_CLOSING_TIMEOUT_MS);
+        (void)c64_rest_release_all(g_ctx->rest_client);
+        stop_streams();
+        const uint64_t waited = os_gettime_ns() - closed_at;
+        printf("closed after %d ms\n", (int)(waited / 1000000));
+        assert(waited < 5 * S);
+        close(silent);
+        tear_down();
+    }
+}
+
+// The worker leaves the second stop to the end of the source, which is bounded.
+static void closing_ends_the_stop_of_unused_streams(void)
+{
+    set_up();
+    start_on_wifi();
+    fake_wifi_clear_log(&g_device);
+    os_atomic_set_long(&g_ctx->active_link, C64_LINK_ETHERNET);
+    g_close_after = 2; // the list, then the stop of the picture
+    FAKE_SET(&g_device, on_request, close_the_source);
+    c64_link_stop_unused(g_ctx);
+    assert(strstr(g_device.log, "video:stop_wifi") && !strstr(g_device.log, "audio:stop_wifi"));
+    assert(g_ctx->wifi_started);
+    stop_streams();
+    assert(nothing_left());
+    g_close_after = 0;
     tear_down();
 }
 
@@ -607,8 +809,12 @@ static void a_source_on_wifi_leaves_the_wired_streams_alone(void)
     assert(c64_link_stops_ethernet(g_ctx));
     start_on_wifi();
     assert(!c64_link_stops_ethernet(g_ctx));
-    g_ctx->ethernet_started = true;
-    assert(c64_link_stops_ethernet(g_ctx));
+    g_ctx->ethernet_started = true; // tried beside Wi-Fi: the list decides
+    assert(!c64_link_stops_ethernet(g_ctx));
+    fake_wifi_set_receiver(&g_device, FAKE_ETHERNET, FAKE_VIDEO, "192.0.2.77:11000");
+    c64_link_stop_streams(g_ctx);
+    assert(receives(FAKE_ETHERNET, FAKE_VIDEO, "192.0.2.77:11000"));
+    assert(receives(FAKE_WIFI, FAKE_VIDEO, "") && receives(FAKE_WIFI, FAKE_AUDIO, ""));
     tear_down();
 }
 
@@ -617,13 +823,13 @@ static void only_the_own_stream_is_stopped(void)
     set_up_with(C64_CONNECTION_WIFI);
     assert(start_streams());
     fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_VIDEO, "192.0.2.99:11000");
-    c64_link_stop_wifi(g_ctx);
+    c64_link_stop_streams(g_ctx);
     assert(receives(FAKE_WIFI, FAKE_VIDEO, "192.0.2.99:11000"));
     assert(receives(FAKE_WIFI, FAKE_AUDIO, ""));
     fake_wifi_clear_log(&g_device);
-    c64_link_stop_wifi(g_ctx); // once
+    c64_link_stop_streams(g_ctx); // once
     assert(g_device.requests == 0);
-    c64_link_stop_wifi_streams(NULL, VIDEO_DEST, AUDIO_DEST);
+    assert(c64_link_stop_own_streams(NULL, true, true, VIDEO_DEST, AUDIO_DEST, NULL));
     tear_down();
 }
 
@@ -883,7 +1089,8 @@ static void ethernet_without_packets_does_not_take_over(void)
     FAKE_SET(&g_device, wired_status, 200);
     assert(!c64_link_probe_ethernet(g_ctx));
     assert(receives(FAKE_ETHERNET, FAKE_VIDEO, "")); // the try is ended
-    assert(g_ctx->link_probe_at_ns > os_gettime_ns());
+    c64_link_plan_check(g_ctx);
+    assert(g_ctx->link_check_at_ns > os_gettime_ns());
     g_ctx->last_video_packet_time = os_gettime_ns();
     assert(c64_link_stream_is_healthy(g_ctx, VIDEO_DEST));
     assert(!c64_link_stream_is_healthy(g_ctx, "192.0.2.11:21000"));
@@ -908,7 +1115,8 @@ static void wired_stream_of_another_receiver_is_left_alone(void)
     pthread_mutex_unlock(&g_device.lock);
     assert(!c64_link_probe_ethernet(g_ctx));
     assert(receives(FAKE_ETHERNET, FAKE_VIDEO, "192.0.2.77:11000"));
-    assert(g_ctx->link_probe_at_ns > os_gettime_ns());
+    c64_link_plan_check(g_ctx);
+    assert(g_ctx->link_check_at_ns > os_gettime_ns());
     tear_down();
 }
 
@@ -916,7 +1124,8 @@ static void a_try_of_ethernet_is_requested_when_due(void)
 {
     set_up();
     start_on_wifi();
-    const uint64_t due = g_ctx->link_probe_at_ns;
+    c64_link_plan_check(g_ctx);
+    const uint64_t due = g_ctx->link_check_at_ns;
     assert(due);
     c64_link_request_probe_if_due(g_ctx, due - 1);
     assert(g_scheduled == 0);
@@ -927,7 +1136,8 @@ static void a_try_of_ethernet_is_requested_when_due(void)
 
     set_up_with(C64_CONNECTION_WIFI);
     assert(start_streams());
-    assert(!g_ctx->link_probe_at_ns); // the user wants Wi-Fi
+    c64_link_plan_check(g_ctx);
+    assert(!g_ctx->link_check_at_ns); // the user wants Wi-Fi
     tear_down();
 }
 
@@ -939,6 +1149,7 @@ static void other_address_of_the_device_is_used_while_needed(void)
     g_ctx->expected_peer_alt_ip_set = true;
     inet_pton(AF_INET, FAKE_WIFI_IP, (void *)&g_ctx->expected_peer_alt_ip);
     assert(!c64_link_select_host(g_ctx));
+    snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "abcdef");
 
     snprintf(g_reachable, sizeof(g_reachable), "%s", FAKE_WIFI_IP); // cable pulled
     assert(c64_link_select_host(g_ctx));
@@ -961,94 +1172,527 @@ static void other_address_of_the_device_is_used_while_needed(void)
     tear_down();
 }
 
-// The wired address of the device is configured and its Wi-Fi address is not
-// known. The device is asked for it while Ethernet works, so that the stream
-// goes on when the wired address stops answering.
-static void the_wifi_address_is_learned_while_ethernet_works(void)
+static void set_alias(const char *address)
+{
+    g_ctx->expected_peer_alt_ip_set = true;
+    inet_pton(AF_INET, address, (void *)&g_ctx->expected_peer_alt_ip);
+}
+
+// The stored address can belong to another device by now, whatever answers
+// there. Nothing is sent to it before it has shown the identity of the device.
+static void an_address_is_used_only_with_the_identity_of_the_device(void)
+{
+    for (int i = 0; i < 6; i++) {
+        set_up();
+        set_alias(FAKE_WIFI_IP);
+        char host[64];
+        switch (i) {
+        case 0: // the profile names the device
+            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "abcdef");
+            break;
+        case 1: // the same, and the address went to another device
+            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "abcdef");
+            snprintf(g_foreign, sizeof(g_foreign), "%s", FAKE_WIFI_IP);
+            break;
+        case 2: // the profile was entered by hand, which says nothing about the device
+            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "192-0-2-20");
+            break;
+        case 3: // the same, but the device has told its identity over Ethernet
+        case 4: // and the address went to another device
+            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "192-0-2-20");
+            assert(start_streams());
+            g_advanced_ns += 31 * S;
+            g_ctx->last_video_packet_time = os_gettime_ns();
+            snprintf(g_reachable, sizeof(g_reachable), "%s %s", HOST, FAKE_WIFI_IP);
+            assert(!c64_link_search_due(g_ctx)); // the known address is confirmed: no search
+            snprintf(g_foreign, sizeof(g_foreign), "%s", i == 4 ? FAKE_WIFI_IP : "");
+            break;
+        case 5: // the device does not tell its identity
+            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "abcdef");
+            g_no_identity = true;
+            break;
+        }
+        g_ctx->last_video_packet_time = 0;
+        snprintf(g_reachable, sizeof(g_reachable), "%s", FAKE_WIFI_IP); // the cable is pulled
+        fake_wifi_clear_log(&g_device);
+        const bool ours = i == 0 || i == 3;
+        assert(c64_link_select_host(g_ctx) == ours);
+        c64_link_control_host(g_ctx, host, sizeof(host));
+        assert(!strcmp(host, ours ? FAKE_WIFI_IP : HOST));
+        assert(g_device.requests == 0);
+        if (ours) {
+            // Checked again at every run: the address goes back when it changes hands.
+            snprintf(g_foreign, sizeof(g_foreign), "%s", FAKE_WIFI_IP);
+            assert(c64_link_select_host(g_ctx));
+            c64_link_control_host(g_ctx, host, sizeof(host));
+            assert(!strcmp(host, HOST));
+        }
+        tear_down();
+    }
+}
+
+// The user sees what to do when the device cannot be found without its cable.
+static void a_device_that_does_not_answer_is_told(void)
 {
     set_up();
-    char host[64];
     assert(start_streams());
-    const uint64_t due = g_ctx->link_probe_at_ns;
-    assert(due > os_gettime_ns());
-    assert(!c64_link_learn_wifi_address(g_ctx, AUDIO_DEST, host, sizeof(host))); // not due yet
-    g_ctx->link_probe_at_ns = 1;
+    g_reachable[0] = '\0';
+    g_ctx->last_video_packet_time = os_gettime_ns() - 3 * S;
+    worker();
+    assert(text_is("LinkStatusNoAnswer"));
+    // The picture comes back by itself.
+    snprintf(g_reachable, sizeof(g_reachable), "%s", HOST);
+    assert(g_ctx->link_check_at_ns);
+    g_advanced_ns += 6 * S;
     g_ctx->last_video_packet_time = os_gettime_ns();
-    assert(!c64_link_probe_ethernet(g_ctx));
-    assert(c64_link_learn_wifi_address(g_ctx, AUDIO_DEST, host, sizeof(host)));
-    assert(!strcmp(host, FAKE_WIFI_IP));
-    assert(receives(FAKE_WIFI, FAKE_AUDIO, "") && receives(FAKE_WIFI, FAKE_VIDEO, ""));
-    assert(receives(FAKE_ETHERNET, FAKE_VIDEO, VIDEO_DEST) && receives(FAKE_ETHERNET, FAKE_AUDIO, AUDIO_DEST));
-    assert(c64_link_stream_is_healthy(g_ctx, VIDEO_DEST)); // nothing starts again
-    assert(status_is(C64_LINK_STATUS_ETHERNET));
+    c64_link_request_probe_if_due(g_ctx, os_gettime_ns());
+    assert(g_scheduled == 1);
     fake_wifi_clear_log(&g_device);
-    assert(start_streams());
-    assert(!g_ctx->link_probe_at_ns); // once
-    assert(fake_wifi_logged(&g_device, "wifi") == 0);
+    worker();
+    assert(text_is("LinkStatusEthernet") && g_device.requests == 0);
+    tear_down();
 
-    // The cable is pulled: the wired address does not answer REST either.
-    snprintf(g_reachable, sizeof(g_reachable), "%s", FAKE_WIFI_IP);
-    FAKE_SET(&g_device, wired_status, 503);
-    assert(c64_link_select_host(g_ctx));
-    c64_link_control_host(g_ctx, host, sizeof(host));
-    assert(!strcmp(host, FAKE_WIFI_IP));
-    assert(start_streams());
-    assert(status_is(C64_LINK_STATUS_WIFI));
+    set_up_with(C64_CONNECTION_ETHERNET);
+    g_reachable[0] = '\0';
+    worker();
+    assert(text_is("LinkStatusIdle"));
     tear_down();
 }
 
-static void the_wifi_address_is_learned_without_harm(void)
+// The search for the other address: discovery while Ethernet works, a few
+// times, without a request that starts or stops a stream.
+static void the_other_address_is_searched_without_side_effects(void)
 {
-    char host[64];
-    for (int i = 0; i < 10; i++) {
-        set_up();
-        FAKE_SET(&g_device, has_wifi_api, i != 0);
-        FAKE_SET(&g_device, wifi_status, i == 1 ? 503 : i == 2 ? 501 : 200);
-        if (i == 3) { // somebody listens over Wi-Fi: the list tells the address, and the stream stays
-            fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, "192.0.2.99:11001");
-        }
-        if (i == 9) { // an earlier question got no answer and left its stream behind
-            fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, AUDIO_DEST);
-        }
-        if (i == 4) { // discovery has found it already
-            g_ctx->expected_peer_alt_ip_set = true;
-            inet_pton(AF_INET, FAKE_WIFI_IP, (void *)&g_ctx->expected_peer_alt_ip);
-        }
-        if (i == 5) {
-            g_ctx->stream_control_transport = C64_STREAM_TRANSPORT_LEGACY;
-        }
-        if (i == 6) {
-            c64_rest_client_retarget(g_ctx->rest_client, "http://127.0.0.1:1", NULL);
+    static const struct {
+        c64_connection_t connection;
+        const char *alias;
+        bool foreign;
+        bool no_identity;
+        int searches;
+    } cases[] = {
+        {C64_CONNECTION_AUTOMATIC, NULL, false, false, 3},
+        {C64_CONNECTION_AUTOMATIC, FAKE_WIFI_IP, false, false, 0}, // known and confirmed
+        {C64_CONNECTION_AUTOMATIC, FAKE_WIFI_IP, true, false, 3},  // known, but it is another device
+        {C64_CONNECTION_AUTOMATIC, NULL, false, true, 0},          // nothing to recognise the device by
+        {C64_CONNECTION_ETHERNET, NULL, false, false, 0},
+        {C64_CONNECTION_WIFI, NULL, false, false, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        set_up_with(cases[i].connection);
+        snprintf(g_reachable, sizeof(g_reachable), "%s %s", HOST, FAKE_WIFI_IP);
+        snprintf(g_foreign, sizeof(g_foreign), "%s", cases[i].foreign ? FAKE_WIFI_IP : "");
+        g_no_identity = cases[i].no_identity;
+        if (cases[i].alias) {
+            set_alias(cases[i].alias);
         }
         assert(start_streams());
-        if (i == 4 || i == 5) {
-            assert(!g_ctx->link_probe_at_ns);
-            tear_down();
-            continue;
-        }
-        assert(g_ctx->link_probe_at_ns);
-        g_ctx->link_probe_at_ns = 1;
-        g_ctx->last_video_packet_time = os_gettime_ns() - (i == 7 ? 5 * S : 0);
-        if (i == 8) { // another device was selected meanwhile
-            os_atomic_set_long(&g_ctx->link_device_changed, 1);
-        }
+        c64_link_plan_check(g_ctx);
         fake_wifi_clear_log(&g_device);
-        const bool learned = c64_link_learn_wifi_address(g_ctx, AUDIO_DEST, host, sizeof(host));
-        assert(learned == (i == 3 || i == 9));
-        assert((g_ctx->wifi_sender_ip != 0) == learned);
-        assert(status_is(C64_LINK_STATUS_ETHERNET)); // what went wrong here does not concern the user
-        assert(receives(FAKE_WIFI, FAKE_AUDIO, i == 3 ? "192.0.2.99:11001" : ""));
-        assert(fake_wifi_logged(&g_device, "PUT") == (i == 1 || i == 2 || i == 9 ? 1 : i == 8 ? 2 : 0));
-        // Firmware without such streams is not asked again; a device whose Wi-Fi is off is asked later.
-        assert((g_ctx->link_probe_at_ns != 0) == (i == 1 || i == 6 || i == 7));
+        int early = 0;
+        for (int second = 0; second < 3600; second++) {
+            g_advanced_ns += S;
+            g_ctx->last_video_packet_time = g_ctx->last_audio_packet_time = os_gettime_ns();
+            g_ctx->device_discovery_in_progress = second < 60; // the one at startup
+            const int before = g_scheduled;
+            c64_link_request_probe_if_due(g_ctx, os_gettime_ns());
+            if (g_scheduled != before) {
+                worker();
+            }
+            early = second < 60 ? g_searches : early;
+        }
+        assert(early == 0 && g_searches == cases[i].searches);
+        assert(cases[i].connection != C64_CONNECTION_ETHERNET || g_identity_questions == 0);
+        assert(g_identity_questions <= 6);
+        assert(fake_wifi_logged(&g_device, "PUT") == 0);
         tear_down();
     }
 
-    static const c64_connection_t others[] = {C64_CONNECTION_ETHERNET, C64_CONNECTION_WIFI};
-    for (int i = 0; i < 2; i++) {
-        set_up_with(others[i]);
+    // A running Wi-Fi stream tells the address, and the device its identity, so
+    // the address can be used when the configured one stops answering.
+    set_up();
+    start_on_wifi();
+    assert(g_ctx->wifi_sender_ip == sender(FAKE_WIFI_IP).sin_addr.s_addr);
+    snprintf(g_reachable, sizeof(g_reachable), "%s", FAKE_WIFI_IP);
+    assert(c64_link_select_host(g_ctx));
+    snprintf(g_reachable, sizeof(g_reachable), "%s", HOST);
+    assert(c64_link_select_host(g_ctx));
+    // Of another device, the address means nothing.
+    g_ctx->wifi_sender_ip = 0;
+    os_atomic_set_long(&g_ctx->link_device_changed, 1);
+    assert(start_streams());
+    assert(!g_ctx->wifi_sender_ip);
+    tear_down();
+}
+
+// --- Streams that this source has started. ---
+
+// The Wi-Fi stream is stopped after the change to Ethernet, also when the
+// device fails at first. It is not asked for ever.
+static void a_failed_stop_is_repeated(void)
+{
+    for (int i = 0; i < 5; i++) {
+        set_up();
+        start_on_wifi();
+        FAKE_SET(&g_device, wired_status, 200);
+        g_ctx->stream_link.next = C64_LINK_ETHERNET;
         assert(start_streams());
-        assert(!g_ctx->link_probe_at_ns);
+        g_ctx->other_address_confirmed = true;
+        g_ctx->other_address_at_ns = 0;
+        switch (i) {
+        case 0:
+            FAKE_SET(&g_device, stop_status, 500);
+            break;
+        case 1:
+            FAKE_SET(&g_device, list_status, 500);
+            break;
+        case 2:
+        case 3:
+            FAKE_SET(&g_device, answers_lost, true);
+            break;
+        case 4: // meanwhile another receiver takes the picture
+            FAKE_SET(&g_device, stop_status, 500);
+            break;
+        }
+        c64_link_stop_unused(g_ctx);
+        c64_link_plan_check(g_ctx);
+        assert(!nothing_left() && g_ctx->wifi_started);
+        if (i == 3) { // it never answers
+            fake_wifi_clear_log(&g_device);
+            run_for(600, true);
+            assert(g_device.requests == 5 && !g_ctx->wifi_started);
+            tear_down();
+            continue;
+        }
+        FAKE_SET(&g_device, stop_status, 0);
+        FAKE_SET(&g_device, list_status, 0);
+        FAKE_SET(&g_device, answers_lost, false);
+        if (i == 4) {
+            fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_VIDEO, "192.0.2.99:11000");
+        }
+        run_for(5, true);
+        assert(receives(FAKE_WIFI, FAKE_VIDEO, i == 4 ? "192.0.2.99:11000" : ""));
+        assert(receives(FAKE_WIFI, FAKE_AUDIO, "") && !g_ctx->wifi_started);
+        fake_wifi_clear_log(&g_device);
+        run_for(600, true);
+        assert(g_device.requests == 0);
+        tear_down();
+    }
+}
+
+static void lose_the_answer_to_a_start(void *opaque)
+{
+    fake_wifi_device_t *device = opaque;
+    const char *last = device->log;
+    for (const char *line = last; *line; line = strchr(line, '\n') + 1) {
+        last = line;
+    }
+    if (strstr(last, ":start")) {
+        device->lost = true;
+    }
+}
+
+// A start whose answer is lost has started a stream. It is this source's, and
+// the source stops it.
+static void a_start_without_an_answer_is_stopped(void)
+{
+    set_up();
+    g_ctx->stream_link.next = C64_LINK_WIFI;
+    FAKE_SET(&g_device, opaque, &g_device);
+    FAKE_SET(&g_device, on_request, lose_the_answer_to_a_start);
+    assert(!c64_link_start_video(g_ctx, HOST, 64, VIDEO_DEST, AUDIO_DEST));
+    assert(receives(FAKE_WIFI, FAKE_VIDEO, VIDEO_DEST));
+    c64_link_stop_unused(g_ctx);
+    assert(nothing_left() && !g_ctx->wifi_started);
+    tear_down();
+
+    // Ethernet, tried beside Wi-Fi.
+    set_up();
+    start_on_wifi();
+    FAKE_SET(&g_device, wired_status, 200);
+    FAKE_SET(&g_device, opaque, &g_device);
+    FAKE_SET(&g_device, on_request, lose_the_answer_to_a_start);
+    g_ctx->stream_link.probe_at_ns = 1;
+    assert(!c64_link_probe_ethernet(g_ctx));
+    assert(fake_wifi_logged(&g_device, "PUT /v1/streams/video:start?") == 2);
+    assert(receives(FAKE_ETHERNET, FAKE_VIDEO, "") && !g_ctx->ethernet_started);
+    assert(receives(FAKE_WIFI, FAKE_VIDEO, VIDEO_DEST));
+    tear_down();
+}
+
+// --- The end of a source. ---
+
+// Whatever the worker is doing: once the source is closed, it starts nothing
+// more, and the end of the source stops every stream that it had started.
+static void closing_ends_every_sequence_of_requests(void)
+{
+    for (int situation = 0; situation < 3; situation++) {
+        for (int at = 1; at < 12; at++) {
+            set_up();
+            FAKE_SET(&g_device, wired_status, 503);
+            if (situation > 0) {
+                assert(start_streams());
+                g_ctx->last_video_packet_time = os_gettime_ns();
+                if (situation == 1) { // a try of Ethernet
+                    g_ctx->stream_link.probe_at_ns = 1;
+                } else { // a silent stream
+                    g_ctx->last_audio_packet_time = 0;
+                    silence_for(5 * S);
+                }
+                FAKE_SET(&g_device, wired_status, 200);
+            }
+            fake_wifi_clear_log(&g_device);
+            g_close_after = at;
+            FAKE_SET(&g_device, on_request, close_the_source);
+            worker();
+            const bool closed = g_ctx->retry_shutting_down;
+            const char *after = closed ? g_device.log + g_closed_at : "";
+            if (strstr(after, ":start")) {
+                printf("situation %d, closed after request %d:\n%s", situation, at, g_device.log);
+                assert(false);
+            }
+            stop_streams();
+            assert(nothing_left());
+            assert(receives(FAKE_ETHERNET, FAKE_VIDEO, "") && receives(FAKE_ETHERNET, FAKE_AUDIO, ""));
+            assert(!g_ctx->wifi_started && !g_ctx->ethernet_started);
+            g_close_after = 0;
+            tear_down();
+        }
+    }
+}
+
+// --- Minutes of trouble. ---
+
+typedef struct {
+    bool flows[2];  // whether the packets of a stream arrive, by link
+    int window[10]; // requests of the last ten seconds
+    int most;       // in ten seconds
+    int runs;       // of the worker
+    uint64_t retried_ns;
+} trouble_t;
+
+static bool g_wired_flows;
+
+static void send_wired_packets_if_they_arrive(void *opaque)
+{
+    struct c64_source *ctx = opaque;
+    if (g_wired_flows) {
+        os_atomic_set_long(&ctx->wired_probe_packets, 68);
+    }
+}
+
+// The threads of the plugin for one second: packets arrive or not, and the
+// processor thread wakes the worker as c64_video_processor_thread_func does.
+static void pass_a_second(trouble_t *trouble)
+{
+    static const char *const own[2] = {VIDEO_DEST, AUDIO_DEST};
+    const int before = g_device.requests;
+    for (int tick = 0; tick < 20; tick++) {
+        g_advanced_ns += S / 20;
+        const uint64_t now = os_gettime_ns();
+        const c64_link_t active = (c64_link_t)g_ctx->active_link;
+        const int link = active == C64_LINK_WIFI ? FAKE_WIFI : FAKE_ETHERNET;
+        g_wired_flows = trouble->flows[FAKE_ETHERNET];
+        if (g_ctx->streaming && active != C64_LINK_NONE && trouble->flows[link]) {
+            if (receives(link, FAKE_VIDEO, own[0])) {
+                g_ctx->last_video_packet_time = now;
+            }
+            if (receives(link, FAKE_AUDIO, own[1])) {
+                g_ctx->last_audio_packet_time = now;
+            }
+        }
+        const int scheduled = g_scheduled;
+        const bool silent = now - g_ctx->last_video_packet_time > c64_link_silence_threshold_ns(g_ctx, S);
+        if ((!g_ctx->streaming || silent) && now - trouble->retried_ns >= S) {
+            trouble->retried_ns = now;
+            os_atomic_set_long(&g_ctx->link_probe_wanted, 0);
+            g_scheduled++;
+        } else if (g_ctx->streaming) {
+            c64_link_request_probe_if_due(g_ctx, now);
+        }
+        if (g_scheduled != scheduled) {
+            trouble->runs++;
+            worker();
+        }
+    }
+    memmove(trouble->window, trouble->window + 1, sizeof(trouble->window) - sizeof(trouble->window[0]));
+    trouble->window[9] = g_device.requests - before;
+    int sum = 0;
+    for (int i = 0; i < 10; i++) {
+        sum += trouble->window[i];
+    }
+    trouble->most = sum > trouble->most ? sum : trouble->most;
+    if (strlen(g_device.log) > sizeof(g_device.log) / 2) {
+        pthread_mutex_lock(&g_device.lock);
+        g_device.log[0] = '\0';
+        pthread_mutex_unlock(&g_device.lock);
+    }
+}
+
+// After every kind of refusal of every request, with and without a picture, the
+// device gets few requests, and Ethernet gets its chance again.
+static void refusals_do_not_cause_a_flood(void)
+{
+    static const int answers[] = {401, 404, 500, 501, 503};
+    for (int request = 0; request < 7; request++) {
+        for (size_t i = 0; i < (request < 5 ? sizeof(answers) / sizeof(answers[0]) : 1); i++) {
+            for (int picture = 0; picture < 2; picture++) {
+                set_up();
+                trouble_t trouble = {.flows = {true, true}};
+                FAKE_SET(&g_device, opaque, g_ctx);
+                FAKE_SET(&g_device, on_wired_video, send_wired_packets_if_they_arrive);
+                start_on_wifi();
+                c64_link_plan_check(g_ctx);
+                pass_a_second(&trouble);
+                switch (request) {
+                case 0:
+                    // A wired start knows no 501; it would mean firmware without REST control.
+                    FAKE_SET(&g_device, wired_status, answers[i] == 501 ? 500 : answers[i]);
+                    break;
+                case 1:
+                    FAKE_SET(&g_device, wifi_status, answers[i]);
+                    break;
+                case 2:
+                    FAKE_SET(&g_device, audio_status, answers[i]);
+                    break;
+                case 3:
+                    FAKE_SET(&g_device, list_status, answers[i]);
+                    break;
+                case 4:
+                    FAKE_SET(&g_device, stop_status, answers[i]);
+                    break;
+                case 5:
+                    FAKE_SET(&g_device, answers_lost, true);
+                    break;
+                case 6: // another receiver has the stream
+                    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_VIDEO, "192.0.2.99:11000");
+                    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, "192.0.2.99:11001");
+                    break;
+                }
+                // The picture stops for two seconds, so the streams start again.
+                trouble.flows[FAKE_WIFI] = false;
+                pass_a_second(&trouble);
+                pass_a_second(&trouble);
+                trouble.flows[FAKE_WIFI] = picture != 0;
+                for (int second = 0; second < 60; second++) {
+                    pass_a_second(&trouble);
+                }
+                if (trouble.most > 50 || trouble.runs > 70) {
+                    printf("request %d answered with %d, picture %d: %d requests in 10 s, %d runs ", request,
+                           answers[i], picture, trouble.most, trouble.runs);
+                    assert(false);
+                }
+                // The cable comes back, and the device answers as usual.
+                FAKE_SET(&g_device, wired_status, 200);
+                FAKE_SET(&g_device, wifi_status, 200);
+                FAKE_SET(&g_device, audio_status, 0);
+                FAKE_SET(&g_device, list_status, 0);
+                FAKE_SET(&g_device, stop_status, 0);
+                FAKE_SET(&g_device, answers_lost, false);
+                trouble.flows[FAKE_WIFI] = true;
+                for (int second = 0; second < 90; second++) {
+                    pass_a_second(&trouble);
+                }
+                if (g_ctx->active_link != C64_LINK_ETHERNET || !status_is(C64_LINK_STATUS_ETHERNET)) {
+                    printf("request %d answered with %d, picture %d: link %ld, status %ld ", request, answers[i],
+                           picture, g_ctx->active_link, g_ctx->link_status);
+                    assert(false);
+                }
+                assert(request == 6 || nothing_left());
+                tear_down();
+            }
+        }
+    }
+}
+
+// Any sequence of such events, for each setting. The numbers are pseudo-random
+// and the same in every run.
+static void no_sequence_of_events_causes_a_flood(void)
+{
+    static const int answers[] = {200, 200, 200, 200, 401, 404, 500, 501, 503};
+    static const c64_connection_t connections[] = {C64_CONNECTION_AUTOMATIC, C64_CONNECTION_ETHERNET,
+                                                   C64_CONNECTION_WIFI};
+    uint32_t seed = 1;
+    for (int run = 0; run < 24; run++) {
+        const c64_connection_t connection = connections[run % 3];
+        set_up_with(connection);
+        set_alias(FAKE_WIFI_IP);
+        trouble_t trouble = {.flows = {true, true}};
+        FAKE_SET(&g_device, opaque, g_ctx);
+        FAKE_SET(&g_device, on_wired_video, send_wired_packets_if_they_arrive);
+        for (int event = 0; event < 40; event++) {
+            seed = seed * 1103515245U + 12345U;
+            const int answer = answers[(seed >> 20) % (sizeof(answers) / sizeof(answers[0]))];
+            switch ((seed >> 16) % 13) {
+            case 0:
+            case 1:
+                FAKE_SET(&g_device, wired_status, answer == 501 ? 500 : answer);
+                break;
+            case 2:
+                FAKE_SET(&g_device, wifi_status, answer);
+                break;
+            case 3:
+                FAKE_SET(&g_device, audio_status, answer);
+                break;
+            case 4:
+                FAKE_SET(&g_device, list_status, answer == 200 ? 0 : answer);
+                break;
+            case 5:
+                FAKE_SET(&g_device, stop_status, answer == 200 ? 0 : answer);
+                break;
+            case 6:
+                trouble.flows[FAKE_ETHERNET] = !trouble.flows[FAKE_ETHERNET];
+                break;
+            case 7:
+                trouble.flows[FAKE_WIFI] = !trouble.flows[FAKE_WIFI];
+                break;
+            case 8:
+                snprintf(g_reachable, sizeof(g_reachable), "%s", (seed >> 24) & 1 ? HOST : FAKE_WIFI_IP);
+                break;
+            case 9:
+                snprintf(g_foreign, sizeof(g_foreign), "%s", (seed >> 24) & 1 ? "" : FAKE_WIFI_IP);
+                break;
+            case 10:
+                FAKE_SET(&g_device, stops_first, (seed >> 24) & 1);
+                break;
+            case 11:
+                FAKE_SET(&g_device, answers_lost, ((seed >> 24) & 3) == 0);
+                break;
+            case 12: // the streams end from outside
+                for (int link = 0; link < 2; link++) {
+                    fake_wifi_set_receiver(&g_device, link, FAKE_VIDEO, "");
+                    fake_wifi_set_receiver(&g_device, link, (seed >> 24) & 1, "");
+                }
+                break;
+            }
+            for (uint32_t second = 0; second < 1 + (seed >> 26); second++) {
+                pass_a_second(&trouble);
+            }
+        }
+        if (trouble.most > 50) {
+            printf("run %d: %d requests in 10 s ", run, trouble.most);
+            assert(false);
+        }
+        // The trouble ends. Nothing of it stays.
+        g_foreign[0] = '\0';
+        snprintf(g_reachable, sizeof(g_reachable), "%s", HOST);
+        FAKE_SET(&g_device, wired_status, 200);
+        FAKE_SET(&g_device, wifi_status, 200);
+        FAKE_SET(&g_device, audio_status, 0);
+        FAKE_SET(&g_device, list_status, 0);
+        FAKE_SET(&g_device, stop_status, 0);
+        FAKE_SET(&g_device, answers_lost, false);
+        trouble.flows[FAKE_ETHERNET] = trouble.flows[FAKE_WIFI] = true;
+        for (int second = 0; second < 700; second++) {
+            pass_a_second(&trouble);
+        }
+        trouble.most = 0;
+        for (int second = 0; second < 300; second++) {
+            pass_a_second(&trouble);
+        }
+        assert(g_ctx->streaming && trouble.most <= 10);
+        assert(status_is(connection == C64_CONNECTION_WIFI ? C64_LINK_STATUS_WIFI : C64_LINK_STATUS_ETHERNET));
+        const int used = connection == C64_CONNECTION_WIFI ? FAKE_WIFI : FAKE_ETHERNET;
+        assert(receives(used, FAKE_VIDEO, VIDEO_DEST) && receives(used, FAKE_AUDIO, AUDIO_DEST));
         tear_down();
     }
 }
@@ -1102,10 +1746,12 @@ static void a_change_restarts_only_the_stream_it_concerns(void)
     // Wi-Fi options do not touch a wired stream.
     assert(apply(0, "mono", 48000, 1, false));
     assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
-    assert(g_ctx->link_probe_at_ns); // the Wi-Fi address is still to be learned
+    c64_link_plan_check(g_ctx);
+    assert(g_ctx->link_check_at_ns); // the search for the other address
     assert(apply(1, "mono", 48000, 1, false));
     assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
-    assert(!g_ctx->link_probe_at_ns);
+    c64_link_plan_check(g_ctx);
+    assert(!g_ctx->link_check_at_ns);
     assert(apply(2, "mono", 48000, 1, false));
     assert(c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     assert(start_streams());
@@ -1116,7 +1762,7 @@ static void a_change_restarts_only_the_stream_it_concerns(void)
     assert(apply(0, "stereo", 48000, 1, false));
     assert(c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     assert(c64_stream_link_next(&g_ctx->stream_link) == C64_LINK_WIFI);
-    assert(g_ctx->link_probe_at_ns && g_ctx->link_probe_at_ns <= os_gettime_ns());
+    assert(c64_stream_link_probe_due(&g_ctx->stream_link, C64_LINK_WIFI, os_gettime_ns()));
     assert(apply(1, "stereo", 48000, 1, false));
     assert(c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     assert(start_streams());
@@ -1143,7 +1789,7 @@ static void every_status_has_a_text(void)
 {
     set_up();
     char text[128];
-    for (long status = C64_LINK_STATUS_IDLE; status <= C64_LINK_STATUS_TAKE_OVER_FAILED; status++) {
+    for (long status = C64_LINK_STATUS_IDLE; status <= C64_LINK_STATUS_NO_ANSWER; status++) {
         g_ctx->link_status = status;
         const char *shown = c64_link_status_text(g_ctx, text, sizeof(text));
         assert(shown && !strncmp(shown, "LinkStatus", 10));
@@ -1254,8 +1900,8 @@ static void requests_check_their_arguments(void)
     assert(!c64_rest_stream_start_wifi(client, false, "", &options, NULL, NULL));
     assert(!c64_rest_stream_start_wifi(client, false, VIDEO_DEST, NULL, NULL, NULL));
     assert(!c64_rest_stream_start_wifi(client, false, long_destination, &options, NULL, NULL));
-    assert(!c64_rest_stream_probe(client, long_destination));
-    assert(!c64_rest_stream_probe(NULL, VIDEO_DEST));
+    assert(!c64_rest_stream_probe(client, long_destination, NULL));
+    assert(!c64_rest_stream_probe(NULL, VIDEO_DEST, NULL));
     assert(!c64_rest_stream_stop_wifi(NULL, false));
     assert(!c64_rest_stream_list(NULL, streams, 1, &count, NULL, NULL));
     assert(g_device.requests == 0);
@@ -1275,7 +1921,8 @@ int main(void)
     RUN_TEST(options_reach_the_device);
     RUN_TEST(explicit_ethernet_never_uses_wifi);
     RUN_TEST(failures_are_told_apart);
-    RUN_TEST(failed_sound_start_is_reported);
+    RUN_TEST(a_refused_sound_does_not_end_the_picture);
+    RUN_TEST(a_refused_sound_is_not_taken_back);
     RUN_TEST(old_firmware_keeps_ethernet);
     RUN_TEST(legacy_control_cannot_start_wifi);
     RUN_TEST(device_without_an_answer_says_nothing_about_wifi);
@@ -1287,7 +1934,8 @@ int main(void)
     RUN_TEST(a_failed_take_over_is_told);
     RUN_TEST(a_stream_that_was_taken_from_us_is_left_alone);
     RUN_TEST(a_wired_stream_that_was_taken_from_us_is_left_alone);
-    RUN_TEST(stopping_does_not_wait_long_for_an_answer);
+    RUN_TEST(closing_does_not_wait_long_for_an_answer);
+    RUN_TEST(closing_ends_the_stop_of_unused_streams);
     RUN_TEST(take_over_works_beside_running_ethernet);
     RUN_TEST(a_source_on_wifi_leaves_the_wired_streams_alone);
     RUN_TEST(only_the_own_stream_is_stopped);
@@ -1308,8 +1956,14 @@ int main(void)
     RUN_TEST(wired_stream_of_another_receiver_is_left_alone);
     RUN_TEST(a_try_of_ethernet_is_requested_when_due);
     RUN_TEST(other_address_of_the_device_is_used_while_needed);
-    RUN_TEST(the_wifi_address_is_learned_while_ethernet_works);
-    RUN_TEST(the_wifi_address_is_learned_without_harm);
+    RUN_TEST(an_address_is_used_only_with_the_identity_of_the_device);
+    RUN_TEST(a_device_that_does_not_answer_is_told);
+    RUN_TEST(the_other_address_is_searched_without_side_effects);
+    RUN_TEST(a_failed_stop_is_repeated);
+    RUN_TEST(a_start_without_an_answer_is_stopped);
+    RUN_TEST(closing_ends_every_sequence_of_requests);
+    RUN_TEST(refusals_do_not_cause_a_flood);
+    RUN_TEST(no_sequence_of_events_causes_a_flood);
     RUN_TEST(settings_are_checked);
     RUN_TEST(a_change_restarts_only_the_stream_it_concerns);
     RUN_TEST(another_device_starts_over);

@@ -62,6 +62,7 @@ typedef enum {
     C64_LINK_STATUS_WIFI_FAILED,      /* any other refusal */
     C64_LINK_STATUS_PASSWORD,         /* the device asks for another password */
     C64_LINK_STATUS_TAKE_OVER_FAILED, /* the other receiver lost its stream, and this one got none */
+    C64_LINK_STATUS_NO_ANSWER,        /* nothing answers, and no other address of the device is confirmed */
 } c64_link_status_t;
 
 struct c64_stream_link {
