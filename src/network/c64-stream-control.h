@@ -12,6 +12,8 @@ typedef enum {
 
 bool c64_stream_control_should_fallback(c64_rest_outcome_t outcome);
 
+/* A picture that starts again brings palettes with numbers of its own. */
+void c64_stream_control_expect_palette(struct c64_source *context);
 bool c64_stream_control_to(struct c64_source *context, const char *host, uint32_t control_port, bool enable,
                            uint8_t stream_id, const char *destination);
 bool c64_stream_control(struct c64_source *context, bool enable, uint8_t stream_id, const char *destination);

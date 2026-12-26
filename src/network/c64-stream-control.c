@@ -25,6 +25,16 @@ static bool c64_stream_destination_unknown(struct c64_source *context, long stat
     return status == 404 && c64_rest_stream_list(context->rest_client, streams, 4, &count, NULL, NULL);
 }
 
+void c64_stream_control_expect_palette(struct c64_source *context)
+{
+    // Every video (re)start may follow a firmware reboot, which restarts the palette
+    // generation counter. Drop only the ordering baseline so the last complete LUT
+    // survives until the first palette packet of the new stream arrives.
+    pthread_mutex_lock(&context->palette_mutex);
+    context->device_palette.ordering_valid = false;
+    pthread_mutex_unlock(&context->palette_mutex);
+}
+
 bool c64_stream_control_to(struct c64_source *context, const char *host, uint32_t control_port, bool enable,
                            uint8_t stream_id, const char *destination)
 {
@@ -32,6 +42,7 @@ bool c64_stream_control_to(struct c64_source *context, const char *host, uint32_
         return false;
     }
     context->ethernet_refused = false;
+    context->wired_start_status = 0;
     // Receive-only sources deliberately have no remote device to control.
     if (!strcmp(host, "0.0.0.0")) {
         return true;
@@ -44,12 +55,7 @@ bool c64_stream_control_to(struct c64_source *context, const char *host, uint32_
     const uint64_t now = os_gettime_ns();
     const bool wants_palette = enable && stream_id == 0 && os_atomic_load_bool(&context->follow_device_palette);
     if (wants_palette) {
-        // Every video (re)start may follow a firmware reboot, which restarts the palette
-        // generation counter. Drop only the ordering baseline so the last complete LUT
-        // survives until the first palette packet of the new stream arrives.
-        pthread_mutex_lock(&context->palette_mutex);
-        context->device_palette.ordering_valid = false;
-        pthread_mutex_unlock(&context->palette_mutex);
+        c64_stream_control_expect_palette(context);
     }
     const bool try_rest = transport != C64_STREAM_TRANSPORT_LEGACY && context->rest_client &&
                           (transport == C64_STREAM_TRANSPORT_REST || now >= context->stream_rest_demoted_until_ns);
@@ -79,6 +85,7 @@ bool c64_stream_control_to(struct c64_source *context, const char *host, uint32_
             return true;
         }
         if (enable) {
+            context->wired_start_status = status;
             const bool destination_unknown = c64_stream_destination_unknown(context, status);
             context->ethernet_refused = destination_unknown || outcome == C64_REST_SERVER_ERROR;
             if (destination_unknown) {

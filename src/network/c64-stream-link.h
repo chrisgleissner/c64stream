@@ -60,6 +60,8 @@ typedef enum {
     C64_LINK_STATUS_WIFI_IN_USE,      /* another receiver has the Wi-Fi stream */
     C64_LINK_STATUS_WIFI_NEEDS_REST,  /* the legacy control protocol cannot start it */
     C64_LINK_STATUS_WIFI_FAILED,      /* any other refusal */
+    C64_LINK_STATUS_PASSWORD,         /* the device asks for another password */
+    C64_LINK_STATUS_TAKE_OVER_FAILED, /* the other receiver lost its stream, and this one got none */
 } c64_link_status_t;
 
 struct c64_stream_link {
@@ -85,6 +87,8 @@ void c64_stream_link_started(struct c64_stream_link *link, c64_link_t active, ui
 bool c64_stream_link_ethernet_refused(struct c64_stream_link *link, uint64_t now_ns);
 /* The Wi-Fi start failed; status tells how long to wait. */
 void c64_stream_link_wifi_refused(struct c64_stream_link *link, c64_link_status_t status, uint64_t now_ns);
+/* The device did not answer the Wi-Fi start. Ethernet is next. */
+void c64_stream_link_wifi_unanswered(struct c64_stream_link *link, uint64_t now_ns);
 /* No picture since silent_since_ns (0 for none). Returns true when the other
  * link is next. */
 bool c64_stream_link_silent(struct c64_stream_link *link, c64_link_t active, uint64_t silent_since_ns, uint64_t now_ns);

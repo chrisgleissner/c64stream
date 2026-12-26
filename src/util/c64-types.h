@@ -483,15 +483,15 @@ struct c64_source {
     } wifi_settings;
     volatile long link_settings_changed; // set by the UI thread, taken by the retry worker
     volatile long link_device_changed;
-    volatile long wifi_take_over;       // the user takes the Wi-Fi stream over from another receiver
-    volatile long link_probe_wanted;    // the processor thread asks the retry worker to try Ethernet
+    char wifi_take_over_from[64];       // the user takes the Wi-Fi stream over from this receiver; under config_mutex
+    volatile long link_probe_wanted;    // the processor thread asks the retry worker to check the other link
     volatile long active_link;          // c64_link_t whose packets the receive threads take
     volatile long link_status;          // c64_link_status_t shown in Properties
     char wifi_other_receiver[64];       // who has the Wi-Fi stream; under config_mutex
     volatile uint32_t wifi_sender_ip;   // address the Wi-Fi stream comes from, 0 while unknown (network byte order)
     volatile long wired_probe_packets;  // wired packets that arrived while Wi-Fi was in use
-    volatile uint64_t link_probe_at_ns; // next try of Ethernet, 0 for none
-    uint64_t link_started_ns;           // first start on the link in use; retry worker only
+    volatile uint64_t link_probe_at_ns; // next check of the other link, 0 for none
+    uint64_t link_started_ns;           // first accepted start since the last picture, 0 for none; retry worker only
     volatile bool wifi_lossy;           // the Wi-Fi stream loses packets now
     // Losses of the Wi-Fi stream, counted by the receive threads.
     volatile long wifi_video_packets_lost;
@@ -503,8 +503,11 @@ struct c64_source {
     uint64_t wifi_loss_seen_ns;
     // Retry worker only.
     struct c64_stream_link stream_link;
-    bool wifi_started;     // this source started the Wi-Fi stream on wifi_host
-    bool ethernet_started; // this source started the wired stream
+    char wifi_take_over_now[64]; // permission for the start of this attempt
+    bool wifi_address_asked;     // the Wi-Fi address of this device was asked for
+    long wired_start_status;     // HTTP status that refused the last wired start, 0 for none
+    bool wifi_started;           // this source started the Wi-Fi stream on wifi_host
+    bool ethernet_started;       // this source started the wired stream
     char wifi_host[64];
     char wifi_video_dest[C64_STREAM_DEST_MAX];
     char wifi_audio_dest[C64_STREAM_DEST_MAX];

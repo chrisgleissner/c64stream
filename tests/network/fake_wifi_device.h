@@ -19,6 +19,7 @@ typedef struct {
     int wifi_status;   // answer to a Wi-Fi start, 200 to run it
     int audio_status;  // answer to a Wi-Fi start of the sound, 0 to use wifi_status
     int list_status;   // answer to the list, 0 for the normal one
+    bool stops_first;  // a Wi-Fi start that is refused has ended the running stream
     // Observations, under lock
     char receiver[2][2][64]; // by link and kind, empty while stopped
     char log[4096];          // one request a line
@@ -83,6 +84,9 @@ static int fake_wifi_handle(fake_wifi_device_t *device, const char *method, char
     const int status = link == FAKE_ETHERNET                             ? device->wired_status
                        : kind == FAKE_AUDIO && device->audio_status != 0 ? device->audio_status
                                                                          : device->wifi_status;
+    if (status != 200 && link == FAKE_WIFI && device->stops_first) {
+        device->receiver[link][kind][0] = '\0';
+    }
     if (status == 200) {
         char decoded[128];
         fake_url_decode(destination + 3, decoded, sizeof(decoded));

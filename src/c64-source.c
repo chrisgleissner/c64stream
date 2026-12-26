@@ -440,6 +440,35 @@ static void c64_update_format_hint_if_needed(struct c64_source *context)
 #define C64_SENDER_RECHECK_NS (30ULL * 1000000000ULL)
 #define C64_SENDER_CHECK_TIMEOUT_MS 1000L
 
+// Remembers the other address of a device on its profile, so later sessions and
+// discovery start with it as the verified peer.
+static void c64_store_peer_address(const c64_device_t *profile, const char *address)
+{
+    if (!strcmp(profile->peer_host, address) || !strcmp(profile->host, address)) {
+        return;
+    }
+    c64_device_t updated = *profile;
+    snprintf(updated.peer_host, sizeof(updated.peer_host), "%s", address);
+    if (!c64_device_registry_upsert(&updated)) {
+        C64_LOG_DEBUG("DEVICE: could not persist peer address %s for '%s'", address, profile->id);
+    }
+}
+
+// The selected device told its Wi-Fi address.
+static void c64_store_wifi_address(struct c64_source *context, const char *address)
+{
+    char device_id[sizeof(context->active_device_id)];
+    char host[sizeof(context->hostname)];
+    pthread_mutex_lock(&context->config_mutex);
+    snprintf(device_id, sizeof(device_id), "%s", context->active_device_id);
+    snprintf(host, sizeof(host), "%s", context->hostname);
+    pthread_mutex_unlock(&context->config_mutex);
+    const c64_device_t *profile = device_id[0] ? c64_device_registry_get(device_id) : NULL;
+    if (profile && !strcmp(profile->host, host)) {
+        c64_store_peer_address(profile, address);
+    }
+}
+
 /* An Ultimate sends A/V only from its wired port, but answers control and REST
  * on Wi-Fi as well. A source configured with the Wi-Fi address (typed in by the
  * user, or discovered when the wired address was missed) therefore rejects
@@ -502,18 +531,11 @@ static void c64_try_adopt_rejected_sender(struct c64_source *context, const char
     C64_LOG_INFO("DEVICE: %s sends A/V from its other address %s (same unique_id %s); accepting it", configured_ip,
                  sender, sender_id);
 
-    // Remember the address on the device profile, so later sessions and
-    // discovery start with it as the verified peer.
     char sender_device_id[C64_DEVICE_ID_MAX];
     const c64_device_t *profile = device_id[0] ? c64_device_registry_get(device_id) : NULL;
     if (profile && c64_device_id_from_host(sender_device_id, sizeof(sender_device_id), sender_id, NULL) &&
-        !strcmp(sender_device_id, profile->id) && strcmp(profile->peer_host, sender) != 0 &&
-        strcmp(profile->host, sender) != 0) {
-        c64_device_t updated = *profile;
-        snprintf(updated.peer_host, sizeof(updated.peer_host), "%s", sender);
-        if (!c64_device_registry_upsert(&updated)) {
-            C64_LOG_DEBUG("DEVICE: could not persist peer address %s for '%s'", sender, profile->id);
-        }
+        !strcmp(sender_device_id, profile->id)) {
+        c64_store_peer_address(profile, sender);
     }
 }
 
@@ -568,7 +590,13 @@ void c64_async_retry_task(void *data)
     bool switching_link = have_dest && c64_link_update(context, ip_address, video_dest, audio_dest);
     if (!switching_device && c64_link_probe_ethernet(context)) {
         switching_link = true;
-    } else if (probe_only && !switching_link && !switching_device && c64_link_stream_is_healthy(context, video_dest)) {
+    }
+    char wifi_address[64];
+    if (!switching_device && have_dest &&
+        c64_link_learn_wifi_address(context, audio_dest, wifi_address, sizeof(wifi_address))) {
+        c64_store_wifi_address(context, wifi_address);
+    }
+    if (probe_only && !switching_link && !switching_device && c64_link_stream_is_healthy(context, video_dest)) {
         os_atomic_set_long(&context->retry_in_progress, 0);
         return;
     }
@@ -611,7 +639,8 @@ void c64_async_retry_task(void *data)
             const long link = os_atomic_load_long(&context->active_link);
             tcp_success = have_dest &&
                           c64_link_start_video(context, ip_address, control_port, video_dest, audio_dest) &&
-                          c64_link_start_audio(context, ip_address, control_port, audio_dest);
+                          (c64_link_wifi_sound_arrives(context) ||
+                           c64_link_start_audio(context, ip_address, control_port, audio_dest));
             if (os_atomic_load_long(&context->active_link) != link) {
                 // The device refused this link and took the other one: the
                 // receivers start again for its stream.
@@ -625,13 +654,14 @@ void c64_async_retry_task(void *data)
                 context->consecutive_failures++;
             }
         } else {
+            c64_link_unanswered(context);
             tcp_success = false;
             context->consecutive_failures++;
         }
     }
 
     if (tcp_success) {
-        c64_link_stop_unused(context, ip_address, control_port);
+        c64_link_stop_unused(context);
     }
 
     // Stopping devices switched away from comes after the new start, and
@@ -749,6 +779,10 @@ static void c64_schedule_retry(struct c64_source *context, const char *reason)
 {
     if (!context)
         return;
+
+    if (!reason || strcmp(reason, C64_LINK_PROBE_REASON) != 0) {
+        os_atomic_set_long(&context->link_probe_wanted, 0); // this retry has work of its own
+    }
 
     if (os_atomic_load_long(&context->retry_in_progress) || os_atomic_load_long(&context->retry_thread_active)) {
         // The running worker repeats once it finishes (see c64_retry_thread_main),
@@ -2246,6 +2280,7 @@ void c64_update(void *data, obs_data_t *settings)
         context->ip_address[sizeof(context->ip_address) - 1] = '\0';
         // The other addresses belong to the previous device.
         context->link_host[0] = '\0';
+        context->wifi_take_over_from[0] = '\0';
         os_atomic_set_long(&context->link_device_changed, 1);
         context->wifi_sender_ip = 0;
     }

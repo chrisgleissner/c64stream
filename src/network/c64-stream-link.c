@@ -92,6 +92,13 @@ void c64_stream_link_wifi_refused(struct c64_stream_link *link, c64_link_status_
     link->probe_at_ns = 0;
 }
 
+void c64_stream_link_wifi_unanswered(struct c64_stream_link *link, uint64_t now_ns)
+{
+    if (link->connection == C64_CONNECTION_AUTOMATIC) {
+        c64_stream_link_wifi_refused(link, C64_LINK_STATUS_IDLE, now_ns);
+    }
+}
+
 bool c64_stream_link_silent(struct c64_stream_link *link, c64_link_t active, uint64_t silent_since_ns, uint64_t now_ns)
 {
     if (link->connection != C64_CONNECTION_AUTOMATIC || !silent_since_ns ||
