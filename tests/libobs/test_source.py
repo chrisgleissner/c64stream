@@ -186,7 +186,18 @@ def one_address_for_both_links_is_enough(obs: Obs) -> None:
         level = noise.randint(8, 100)
         device.wifi_sound = pack_sound([noise.randint(-level, level) for _ in range(768)])
     levels = []
-    obs.create(c64_host="127.0.0.2", connection=1)
+    # An OBS that was killed has left a Wi-Fi stream to the ports that are now for Ethernet.
+    device.ignores_stops = False
+    device.receivers[("wifi", "video")] = "127.0.0.1:11000"
+    device.receivers[("wifi", "audio")] = "127.0.0.1:11001"
+    obs.create(c64_host="127.0.0.2", connection=1, video_port=11000, audio_port=11001)
+    wait_for(lambda: device.streams() == WIRED, "only the stream over Ethernet")
+    time.sleep(8)
+    obs.do("peak")
+    time.sleep(3)
+    level = int(obs.do("peak"))
+    assert level in range(200, 300), level
+    device.ignores_stops = True
     for connection, streams in ((1, WIRED), (2, WIFI), (1, WIRED), (2, WIFI)):
         obs.update(connection=connection)
         wait_for(lambda: set(streams) <= set(device.streams()), "stream over the other link")

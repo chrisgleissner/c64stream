@@ -95,6 +95,13 @@ void c64_schedule_retry_task(struct c64_source *context, const char *reason)
     g_scheduled++;
 }
 
+uint64_t c64_ports_note(uint32_t port, bool wifi)
+{
+    (void)port;
+    (void)wifi;
+    return os_gettime_ns() + 5000000000ULL;
+}
+
 void c64_source_request_properties_refresh(struct c64_source *context)
 {
     (void)context;
@@ -1073,6 +1080,32 @@ static void a_port_that_is_taken_leaves_the_stream_alone(void)
     assert(fake_wifi_logged(&g_device, "PUT") == 0 && g_ctx->held_ports[0] == 0);
     assert(sound_from(FAKE_WIFI_IP) == C64_SOUND_PACKED);
     g_taken_port = 0;
+    tear_down();
+}
+
+// A program that was killed can leave a stream of the other link at our ports.
+static void a_stream_of_the_other_link_at_our_ports_is_ended(void)
+{
+    set_up();
+    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_VIDEO, VIDEO_DEST);
+    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, AUDIO_DEST);
+    assert(start_streams());
+    assert(fake_wifi_logged(&g_device, "video:stop_wifi") == 1 && fake_wifi_logged(&g_device, "audio:stop_wifi") == 1);
+    assert(g_ctx->active_link == C64_LINK_ETHERNET && sound_from(FAKE_WIRED_IP) == C64_SOUND_PLAIN);
+    assert(g_ctx->sound_from_ns > os_gettime_ns() + 3 * S); // its late packets are not heard
+    tear_down();
+
+    // At our ports for Wi-Fi.
+    set_up();
+    FAKE_SET(&g_device, wired_status, 503);
+    fake_wifi_set_receiver(&g_device, FAKE_ETHERNET, FAKE_VIDEO, WIFI_VIDEO_DEST);
+    fake_wifi_set_receiver(&g_device, FAKE_ETHERNET, FAKE_AUDIO, WIFI_AUDIO_DEST);
+    g_ctx->connection = g_ctx->stream_link.connection = C64_CONNECTION_WIFI;
+    g_ctx->stream_link.next = C64_LINK_WIFI;
+    assert(start_streams());
+    assert(fake_wifi_logged(&g_device, "audio:stop") == 1);
+    assert(g_ctx->active_link == C64_LINK_WIFI && sound_from(FAKE_WIFI_IP) == C64_SOUND_PACKED);
+    assert(g_ctx->sound_from_ns > os_gettime_ns() + 3 * S);
     tear_down();
 }
 
@@ -2562,6 +2595,7 @@ int main(void)
     RUN_TEST(a_device_with_the_list_is_not_started_blindly);
     RUN_TEST(one_address_for_both_links_is_enough);
     RUN_TEST(a_port_that_is_taken_leaves_the_stream_alone);
+    RUN_TEST(a_stream_of_the_other_link_at_our_ports_is_ended);
     RUN_TEST(an_unknown_format_is_not_played);
     RUN_TEST(a_list_that_is_gone_is_a_fault);
     RUN_TEST(only_the_listed_sender_is_heard);

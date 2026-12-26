@@ -210,7 +210,7 @@ void *audio_thread_func(void *data)
         }
 
         if (context->sound_from_ns && os_gettime_ns() < context->sound_from_ns) {
-            continue; // may be late Wi-Fi sound
+            continue; // may be late sound of the other link
         }
 
         // The port and the sender decide how the packet is read, never its content.

@@ -697,6 +697,29 @@ static bool c64_link_hold_ports(struct c64_source *context, const char *video_de
     return true;
 }
 
+// Ends a stream of the other link that goes to the ports of the next start: only
+// a program that was killed, or this source with other ports, can have left it.
+// Its late packets must not be read as those of the new stream. Returns whether
+// it sent requests, so that the list has to be read again.
+static bool c64_link_clear_ports(struct c64_source *context, const c64_rest_stream_t *streams, size_t count, bool wifi,
+                                 const char *video_dest, const char *audio_dest)
+{
+    bool found = false;
+    for (size_t i = 0; i < count; i++) {
+        found |= streams[i].wifi != wifi && c64_link_goes_to(&streams[i], video_dest, audio_dest);
+    }
+    if (!found || c64_link_is_group(video_dest)) {
+        return false;
+    }
+    C64_LOG_INFO("" LINK_LOG_PREFIX " ending an earlier %s stream to the ports of this source",
+                 wifi ? "Ethernet" : "Wi-Fi");
+    const struct c64_link_dests ours = {video_dest, audio_dest};
+    (void)c64_link_stop_own_streams(context->rest_client, wifi ? NULL : &ours, wifi ? &ours : NULL,
+                                    &context->retry_shutting_down, NULL);
+    context->sound_from_ns = c64_ports_note((uint32_t)atoi(strrchr(audio_dest, ':') + 1), !wifi);
+    return true;
+}
+
 static bool c64_link_start_wired_video(struct c64_source *context, const char *host, uint32_t control_port,
                                        const char *video_dest, const char *audio_dest)
 {
@@ -734,6 +757,11 @@ static bool c64_link_start_wired_video(struct c64_source *context, const char *h
     }
     if (!c64_link_hold_ports(context, video_dest, audio_dest)) {
         return false;
+    }
+    if (c64_link_clear_ports(context, streams, count, false, video_dest, audio_dest) &&
+        (!c64_link_read_streams(context, streams, &count, NULL) ||
+         c64_link_other_receiver(context, streams, count, false, video_dest, audio_dest, permitted))) {
+        return false; // the next attempt tells who has it
     }
     if (listed && (c64_link_active(context) != C64_LINK_ETHERNET || !context->streaming)) {
         c64_link_silence_sound(context);
@@ -1005,6 +1033,11 @@ static bool c64_link_start_wifi_video(struct c64_source *context, const char *ho
         c64_stream_link_wifi_refused(&context->stream_link, C64_LINK_STATUS_WIFI_FAILED, os_gettime_ns());
         return false;
     }
+    if (c64_link_clear_ports(context, streams, count, true, to.video, to.audio) &&
+        (!c64_link_read_streams(context, streams, &count, NULL) ||
+         c64_link_other_receiver(context, streams, count, true, video_dest, audio_dest, permitted))) {
+        return false; // the next attempt tells who has it
+    }
     const bool take_over = c64_link_other_receiver(context, streams, count, true, video_dest, audio_dest, "") != NULL;
     if (take_over) {
         C64_LOG_INFO("" LINK_LOG_PREFIX " taking the Wi-Fi stream over from %s", permitted);
@@ -1087,7 +1120,11 @@ static bool c64_link_hear_listed(struct c64_source *context, const c64_rest_stre
 {
     const c64_rest_stream_t *sound = c64_link_find_stream(streams, count, wifi, true);
     struct in_addr address;
-    const c64_rest_stream_t *over_other_link = c64_link_find_stream(streams, count, !wifi, true);
+    bool two_formats = false; // two streams go to one port from one address
+    for (size_t i = 0; sound && i < count; i++) {
+        two_formats |= &streams[i] != sound && !strcmp(streams[i].receiver, audio_dest) &&
+                       !strcmp(streams[i].source_ip, sound->source_ip);
+    }
     const bool ours = sound && !strcmp(sound->receiver, audio_dest);
     const bool known_format = ours && !strcmp(sound->encoding, wifi ? "rice" : "pcm");
     if (ours && !known_format && !os_atomic_load_bool(&context->sound_format_unknown)) {
@@ -1096,9 +1133,7 @@ static bool c64_link_hear_listed(struct c64_source *context, const c64_rest_stre
     if (os_atomic_set_bool(&context->sound_format_unknown, ours && !known_format) != (ours && !known_format)) {
         c64_source_request_properties_refresh(context);
     }
-    if (!known_format || inet_pton(AF_INET, sound->source_ip, &address) != 1 ||
-        (over_other_link && !strcmp(over_other_link->receiver, audio_dest) &&
-         !strcmp(over_other_link->source_ip, sound->source_ip))) { // two formats at one port from one address
+    if (!known_format || inet_pton(AF_INET, sound->source_ip, &address) != 1 || two_formats) {
         c64_link_silence_sound(context);
         return false;
     }

@@ -1068,36 +1068,48 @@ void c64_refresh_obs_ip(struct c64_source *context)
     C64_LOG_INFO(NETWORK_LOG_PREFIX " Using numeric OBS IP address for Ultimate stream destination: %s", detected_ip);
 }
 
-/* The ports of the last Wi-Fi streams of all sources. The user can make one of them
- * a port for Ethernet, whose packets have no mark. Late packets of the Wi-Fi
- * stream must not be read as those. */
+/* The ports of the last streams of all sources. The user can make a port for Wi-Fi
+ * one for Ethernet, whose packets have no mark. Late packets of the Wi-Fi stream
+ * must not be read as those, nor the other way round. */
 #define C64_PORT_REST_NS (5ULL * 1000000000ULL)
-static pthread_mutex_t g_wifi_ports_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_used_ports_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     uint32_t port;
-    uint64_t closed_ns;
-} g_wifi_ports[32];
-static unsigned g_next_wifi_port;
+    bool wifi;
+    uint64_t rest_until_ns;
+} g_used_ports[64];
+static unsigned g_next_used_port;
 
-static void c64_ports_note_wifi(uint32_t port)
+uint64_t c64_ports_note(uint32_t port, bool wifi)
 {
-    pthread_mutex_lock(&g_wifi_ports_mutex);
-    g_wifi_ports[g_next_wifi_port].port = port;
-    g_wifi_ports[g_next_wifi_port].closed_ns = os_gettime_ns();
-    g_next_wifi_port = (g_next_wifi_port + 1) % 32;
-    pthread_mutex_unlock(&g_wifi_ports_mutex);
+    const uint64_t until = os_gettime_ns() + C64_PORT_REST_NS;
+    pthread_mutex_lock(&g_used_ports_mutex);
+    unsigned slot = 0;
+    while (slot < 64 && (g_used_ports[slot].port != port || g_used_ports[slot].wifi != wifi)) {
+        slot++;
+    }
+    if (slot == 64) {
+        slot = g_next_used_port;
+        g_next_used_port = (g_next_used_port + 1) % 64;
+    }
+    g_used_ports[slot].port = port;
+    g_used_ports[slot].wifi = wifi;
+    g_used_ports[slot].rest_until_ns = until;
+    pthread_mutex_unlock(&g_used_ports_mutex);
+    return until;
 }
 
-static uint64_t c64_ports_quiet_until(uint32_t port)
+// Until when packets of the other link can still arrive at this port.
+static uint64_t c64_ports_quiet_until(uint32_t port, bool wifi)
 {
     uint64_t until = 0;
-    pthread_mutex_lock(&g_wifi_ports_mutex);
-    for (int i = 0; i < 32; i++) {
-        if (g_wifi_ports[i].port == port && g_wifi_ports[i].closed_ns + C64_PORT_REST_NS > until) {
-            until = g_wifi_ports[i].closed_ns + C64_PORT_REST_NS;
+    pthread_mutex_lock(&g_used_ports_mutex);
+    for (int i = 0; i < 64; i++) {
+        if (g_used_ports[i].port == port && g_used_ports[i].wifi != wifi) {
+            until = g_used_ports[i].rest_until_ns;
         }
     }
-    pthread_mutex_unlock(&g_wifi_ports_mutex);
+    pthread_mutex_unlock(&g_used_ports_mutex);
     return until;
 }
 
@@ -1123,8 +1135,8 @@ static void close_and_reset_sockets(struct c64_source *context)
         C64_LOG_DEBUG("Audio socket closed and reset to INVALID_SOCKET_VALUE");
     }
     for (int i = 0; i < 2; i++) {
-        if (context->socket_ports[i] && context->socket_link == C64_LINK_WIFI) {
-            c64_ports_note_wifi(context->socket_ports[i]);
+        if (context->socket_ports[i] && context->socket_link != C64_LINK_NONE) {
+            (void)c64_ports_note(context->socket_ports[i], context->socket_link == C64_LINK_WIFI);
         }
         context->socket_ports[i] = 0;
     }
@@ -1148,7 +1160,7 @@ static bool c64_open_sockets(struct c64_source *context, c64_link_t link, uint32
     context->video_socket = held ? bound[0] : c64_create_udp_socket(ports[0], &video_port_in_use);
     context->audio_socket = held ? bound[1] : c64_create_udp_socket(ports[1], &audio_port_in_use);
     context->socket_link = link;
-    context->sound_from_ns = link == C64_LINK_WIFI ? 0 : c64_ports_quiet_until(ports[1]);
+    context->sound_from_ns = c64_ports_quiet_until(ports[1], link == C64_LINK_WIFI);
     context->socket_ports[0] = ports[0];
     context->socket_ports[1] = ports[1];
     const bool ethernet_is_left = link == C64_LINK_WIFI && context->stream_link.connection == C64_CONNECTION_AUTOMATIC;

@@ -324,6 +324,24 @@ static void sound_that_was_not_played_fills_no_gap(void)
     assert(g_pairs == from + 5 * 384);
 }
 
+// Behind 100 ms of a gap only the packet numbers go on. What was before the gap is
+// not the last sound any more.
+static void sound_before_a_skipped_gap_fills_no_later_one(void)
+{
+    start();
+    for (unsigned b = 0; b < 10; b++) {
+        feed_level(b, 20000, 20000);
+    }
+    feed_level(40, 300, 300);
+    assert(g_skipped > 0);
+    const size_t from = g_pairs;
+    feed_level(42, 300, 300);
+    assert(g_pairs == from + 2 * 384);
+    for (size_t i = from; i < g_pairs; i++) {
+        assert(abs(g_out[2 * i]) <= 300);
+    }
+}
+
 static void only_stereo_at_48_khz_is_divided(void)
 {
     uint8_t packet[1500];
@@ -597,6 +615,7 @@ int main(void)
     RUN_TEST(gap_at_the_start_has_no_click);
     RUN_TEST(filled_sound_is_not_louder_than_the_last_20_ms);
     RUN_TEST(sound_that_was_not_played_fills_no_gap);
+    RUN_TEST(sound_before_a_skipped_gap_fills_no_later_one);
     RUN_TEST(only_stereo_at_48_khz_is_divided);
     RUN_TEST(divided_block_with_one_half_lost);
     RUN_TEST(mono_and_stereo_change_within_the_stream);

@@ -60,5 +60,8 @@ void c64_source_apply_palette(struct c64_source *context, obs_data_t *settings);
 
 // Rebuilds the source's Properties view on the UI thread (any thread may call).
 void c64_source_request_properties_refresh(struct c64_source *context);
+/* Notes that a stream of a link has ended that went to this port. Returns until
+ * when its late packets keep a stream of the other link there silent. */
+uint64_t c64_ports_note(uint32_t port, bool wifi);
 
 #endif // C64_SOURCE_H
