@@ -85,7 +85,8 @@ bool c64_stream_link_ethernet_refused(struct c64_stream_link *link, uint64_t now
 
 void c64_stream_link_wifi_refused(struct c64_stream_link *link, c64_link_status_t status, uint64_t now_ns)
 {
-    const bool unsupported = status == C64_LINK_STATUS_WIFI_UNSUPPORTED || status == C64_LINK_STATUS_WIFI_NO_HARDWARE;
+    const bool unsupported = status == C64_LINK_STATUS_WIFI_UNSUPPORTED || status == C64_LINK_STATUS_WIFI_NO_HARDWARE ||
+                             status == C64_LINK_STATUS_WIFI_NEEDS_REST;
     link->wifi_retry_at_ns = now_ns + (unsupported ? C64_LINK_WIFI_UNSUPPORTED_NS : C64_LINK_WIFI_REFUSED_NS);
     link->next = C64_LINK_ETHERNET;
     link->probe_at_ns = 0;

@@ -432,13 +432,33 @@ static void silent_wifi_changes_to_ethernet(void)
     set_up();
     start_on_wifi();
     silence_for(5 * S);
-    assert(c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     FAKE_SET(&g_device, wired_status, 200);
+    assert(c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     assert(start_streams());
     assert(status_is(C64_LINK_STATUS_ETHERNET));
     c64_link_stop_unused(g_ctx, HOST, 64);
     assert(receives(FAKE_WIFI, FAKE_VIDEO, ""));
     assert(receives(FAKE_WIFI, FAKE_AUDIO, ""));
+    tear_down();
+}
+
+// A device that answers but sends nothing over either link is asked for the
+// other one every few seconds only, and the stream does not start again.
+static void silence_on_both_links_does_not_cause_a_flood(void)
+{
+    set_up();
+    start_on_wifi();
+    silence_for(5 * S);
+    fake_wifi_clear_log(&g_device);
+    assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
+    assert(fake_wifi_logged(&g_device, "PUT /v1/streams/video:start?") == 1);
+    assert(c64_stream_link_next(&g_ctx->stream_link) == C64_LINK_WIFI);
+    assert(status_is(C64_LINK_STATUS_WIFI));
+    for (int i = 0; i < 20; i++) {
+        assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
+        assert(start_streams());
+    }
+    assert(fake_wifi_logged(&g_device, "PUT /v1/streams/video:start?") == 1);
     tear_down();
 }
 
@@ -451,6 +471,7 @@ static void a_long_frame_interval_is_not_silence(void)
     assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     assert(c64_link_silence_threshold_ns(g_ctx, S) == S + 2 * 254 * g_ctx->frame_interval_ns);
     silence_for(16 * S);
+    FAKE_SET(&g_device, wired_status, 200);
     assert(c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     tear_down();
 }
@@ -814,6 +835,7 @@ int main(void)
     RUN_TEST(silent_ethernet_changes_to_wifi_without_a_gap);
     RUN_TEST(silent_ethernet_stays_when_wifi_is_refused);
     RUN_TEST(silent_wifi_changes_to_ethernet);
+    RUN_TEST(silence_on_both_links_does_not_cause_a_flood);
     RUN_TEST(a_long_frame_interval_is_not_silence);
     RUN_TEST(refusal_of_a_running_stream_counts);
     RUN_TEST(ethernet_takes_over_when_its_packets_arrive);

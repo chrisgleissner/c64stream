@@ -101,6 +101,10 @@ static void refused_wifi_waits(void)
     assert(!c64_stream_link_wifi_due(&link, S + C64_LINK_WIFI_UNSUPPORTED_NS - 1));
     assert(c64_stream_link_ethernet_refused(&link, S + C64_LINK_WIFI_UNSUPPORTED_NS));
 
+    // The same goes for a transport setting that rules Wi-Fi out.
+    c64_stream_link_wifi_refused(&link, C64_LINK_STATUS_WIFI_NEEDS_REST, S);
+    assert(!c64_stream_link_wifi_due(&link, S + C64_LINK_WIFI_UNSUPPORTED_NS - 1));
+
     c64_stream_link_wifi_refused(&link, C64_LINK_STATUS_WIFI_IN_USE, 100 * S);
     assert(!c64_stream_link_wifi_due(&link, 100 * S + C64_LINK_WIFI_REFUSED_NS - 1));
     assert(c64_stream_link_wifi_due(&link, 100 * S + C64_LINK_WIFI_REFUSED_NS));

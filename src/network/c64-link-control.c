@@ -65,7 +65,7 @@ static const char *c64_link_status_log(c64_link_status_t status)
     case C64_LINK_STATUS_WIFI_IN_USE:
         return "another receiver has the Wi-Fi stream of the device";
     case C64_LINK_STATUS_WIFI_NEEDS_REST:
-        return "streams over Wi-Fi need the REST API; set Stream Control to Automatic or REST";
+        return "streams over Wi-Fi need the REST API; set Stream Control Transport to Auto or Force REST";
     case C64_LINK_STATUS_WIFI_FAILED:
         return "the device refused the stream over Wi-Fi";
     default:
@@ -186,6 +186,26 @@ bool c64_link_select_host(struct c64_source *context)
     return true;
 }
 
+static void c64_link_started(struct c64_source *context, c64_link_t active)
+{
+    const uint64_t now = os_gettime_ns();
+    const c64_link_t previous = c64_link_active(context);
+    if (previous != active || !context->streaming) {
+        context->link_started_ns = now;
+    }
+    if (previous != active && (previous != C64_LINK_NONE || active == C64_LINK_WIFI)) {
+        context->no_video_since_ns = 0; // the wait for the picture starts again on this link
+    }
+    os_atomic_set_long(&context->active_link, active);
+    c64_stream_link_started(&context->stream_link, active, now);
+    context->link_probe_at_ns =
+        context->stream_link.connection == C64_CONNECTION_AUTOMATIC ? context->stream_link.probe_at_ns : 0;
+    if (active == C64_LINK_ETHERNET) {
+        context->ethernet_started = true;
+    }
+    c64_link_set_status(context, active == C64_LINK_WIFI ? C64_LINK_STATUS_WIFI : C64_LINK_STATUS_ETHERNET);
+}
+
 bool c64_link_update(struct c64_source *context, const char *host, const char *video_dest, const char *audio_dest)
 {
     const uint64_t now_ns = os_gettime_ns();
@@ -232,8 +252,18 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
     }
     C64_LOG_INFO("" LINK_LOG_PREFIX " no picture over %s; trying %s", active == C64_LINK_WIFI ? "Wi-Fi" : "Ethernet",
                  active == C64_LINK_WIFI ? "Ethernet" : "Wi-Fi");
-    // The wired receivers keep running until the device has accepted Wi-Fi.
-    return active == C64_LINK_WIFI || c64_link_start_wifi_video(context, host, video_dest, audio_dest);
+    context->link_started_ns = now_ns; // the link in use gets its time again before the next change
+    // The receivers of this link keep running until the device has accepted
+    // the other one.
+    if (active == C64_LINK_ETHERNET) {
+        return c64_link_start_wifi_video(context, host, video_dest, audio_dest);
+    }
+    if (c64_stream_control_to(context, host, context->control_port, true, 0, video_dest)) {
+        c64_link_started(context, C64_LINK_ETHERNET);
+        return true;
+    }
+    (void)c64_link_take_refusal(context); // Wi-Fi goes on being asked for
+    return false;
 }
 
 bool c64_link_stream_is_healthy(const struct c64_source *context, const char *video_dest)
@@ -246,26 +276,6 @@ bool c64_link_stream_is_healthy(const struct c64_source *context, const char *vi
 bool c64_link_take_refusal(struct c64_source *context)
 {
     return context->ethernet_refused && c64_stream_link_ethernet_refused(&context->stream_link, os_gettime_ns());
-}
-
-static void c64_link_started(struct c64_source *context, c64_link_t active)
-{
-    const uint64_t now = os_gettime_ns();
-    const c64_link_t previous = c64_link_active(context);
-    if (previous != active || !context->streaming) {
-        context->link_started_ns = now;
-    }
-    if (previous != active && (previous != C64_LINK_NONE || active == C64_LINK_WIFI)) {
-        context->no_video_since_ns = 0; // the wait for the picture starts again on this link
-    }
-    os_atomic_set_long(&context->active_link, active);
-    c64_stream_link_started(&context->stream_link, active, now);
-    context->link_probe_at_ns =
-        context->stream_link.connection == C64_CONNECTION_AUTOMATIC ? context->stream_link.probe_at_ns : 0;
-    if (active == C64_LINK_ETHERNET) {
-        context->ethernet_started = true;
-    }
-    c64_link_set_status(context, active == C64_LINK_WIFI ? C64_LINK_STATUS_WIFI : C64_LINK_STATUS_ETHERNET);
 }
 
 static bool c64_link_wifi_refused(struct c64_source *context, c64_link_status_t status)
