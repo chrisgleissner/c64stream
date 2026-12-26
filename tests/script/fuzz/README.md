@@ -1,8 +1,11 @@
 # C64Script fuzzing
 
-This directory contains the libFuzzer harness for the C64Script language engine, built with ASan/UBSan.
+This directory contains two libFuzzer harnesses, built with ASan/UBSan:
 
-The harness runs the parser, compiler, and VM in-process with deterministic stubs and no device or OBS requirements.
+- `c64script_fuzz` runs the parser, compiler, and VM of C64Script in-process with deterministic stubs and no device or OBS requirements.
+- `wifi_stream_fuzz` feeds the decoders of the [Wi-Fi streams](../../../doc/c64/c64u-stream-spec.md) and the parser of the stream list with whatever a network can deliver.
+
+`fuzz.sh` runs `c64script_fuzz`. Set `FUZZ_TARGET=wifi_stream_fuzz` for the other one.
 
 ## Local run (opt-in)
 
@@ -35,6 +38,8 @@ Results are written under:
 - tests/script/fuzz/results/seed/     (seed corpus copied from tests/script/scripts)
 - tests/script/fuzz/results/logs/     (stdout/stderr logs)
 - tests/script/fuzz/results/summary.txt
+
+`wifi_stream_fuzz` writes the same files under `tests/script/fuzz/results/wifi_stream_fuzz/`. It has no seeds.
 
 ## Notes
 

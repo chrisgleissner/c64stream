@@ -11,8 +11,15 @@ if [ "${1:-}" != "" ]; then
     FUZZ_TIME_SECONDS="$1"
 fi
 
-BUILD_DIR=${FUZZ_BUILD_DIR:-"$PROJECT_ROOT/build_fuzz_c64script"}
-RESULTS_DIR="$SCRIPT_DIR/results"
+# c64script_fuzz (the script engine) or wifi_stream_fuzz (streams over Wi-Fi).
+TARGET=${FUZZ_TARGET:-c64script_fuzz}
+if [ "$TARGET" = c64script_fuzz ]; then
+    BUILD_DIR=${FUZZ_BUILD_DIR:-"$PROJECT_ROOT/build_fuzz_c64script"}
+    RESULTS_DIR="$SCRIPT_DIR/results"
+else
+    BUILD_DIR=${FUZZ_BUILD_DIR:-"$PROJECT_ROOT/build_fuzz_$TARGET"}
+    RESULTS_DIR="$SCRIPT_DIR/results/$TARGET"
+fi
 CRASH_DIR="$RESULTS_DIR/crashes"
 LOG_DIR="$RESULTS_DIR/logs"
 OUTPUT_CORPUS="$RESULTS_DIR/corpus"
@@ -101,7 +108,7 @@ if [ ! -f "$LIBFUZZER_LIBRARY" ]; then
 fi
 
 SEED_SRC="$PROJECT_ROOT/tests/script/scripts"
-if [ -d "$SEED_SRC" ]; then
+if [ "$TARGET" = c64script_fuzz ] && [ -d "$SEED_SRC" ]; then
     rm -rf "$SEED_CORPUS"
     mkdir -p "$SEED_CORPUS"
     for seed in "$SEED_SRC"/*.c64script; do
@@ -118,15 +125,19 @@ cmake -S "$PROJECT_ROOT" -B "$BUILD_DIR" \
     -DC64STREAM_ENABLE_FUZZING=ON \
     -DLIBFUZZER_LIBRARY="$LIBFUZZER_LIBRARY"
 
-cmake --build "$BUILD_DIR" --target c64script_fuzz
+cmake --build "$BUILD_DIR" --target "$TARGET"
 
-FUZZ_BIN="$BUILD_DIR/tests/script/fuzz/c64script_fuzz"
+FUZZ_BIN="$BUILD_DIR/tests/script/fuzz/$TARGET"
 if [ ! -x "$FUZZ_BIN" ]; then
     echo "Fuzz binary not found: $FUZZ_BIN" >&2
     exit 1
 fi
 
-MAX_LEN=${FUZZ_MAX_LEN:-1024}
+DEFAULT_MAX_LEN=1024
+if [ "$TARGET" = wifi_stream_fuzz ]; then
+    DEFAULT_MAX_LEN=8192 # a picture of several packets
+fi
+MAX_LEN=${FUZZ_MAX_LEN:-$DEFAULT_MAX_LEN}
 MAX_TIME=${FUZZ_TIME_SECONDS:-60}
 JOBS=${FUZZ_JOBS:-1}
 INPUT_TIMEOUT=${FUZZ_INPUT_TIMEOUT:-10}
@@ -162,8 +173,11 @@ sanitizer_findings() {
 RUN_REPORT="$RESULTS_DIR/run-$RUN_ID.md"
 
 JOB_ARGS=""
+if [ "$TARGET" = wifi_stream_fuzz ]; then
+    JOB_ARGS="-len_control=0" # long inputs from the start
+fi
 if [ "$JOBS" -gt 1 ]; then
-    JOB_ARGS="-jobs=\"$JOBS\" -workers=\"$JOBS\""
+    JOB_ARGS="$JOB_ARGS -jobs=\"$JOBS\" -workers=\"$JOBS\""
 fi
 
 CMD_PREFIX=""
@@ -286,7 +300,7 @@ fi
 } >"$SUMMARY_FILE"
 
 cat >"$RUN_REPORT" <<EOF
-# C64Script fuzz run report
+# Fuzz run report: $TARGET
 
 - Run ID: $RUN_ID
 - Status: $STATUS

@@ -69,3 +69,28 @@ else()
 endif()
 
 set_target_properties(c64script_fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/script/fuzz")
+
+# The packets of the Wi-Fi streams and the list of streams from the REST API.
+add_executable(
+  wifi_stream_fuzz
+  fuzz_wifi_stream.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-audio-timeline.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-wifi-audio.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-rest-client.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-wifi-video.c
+)
+target_include_directories(wifi_stream_fuzz PRIVATE ${C64_ALL_INCLUDE_DIRS})
+target_compile_options(
+  wifi_stream_fuzz
+  PRIVATE ${FUZZ_SANITIZERS} ${FUZZ_UB_FATAL} ${FUZZ_COVERAGE} -fno-omit-frame-pointer -g -O1
+)
+target_link_options(wifi_stream_fuzz PRIVATE ${FUZZ_SANITIZERS})
+if(UNIX)
+  target_link_libraries(
+    wifi_stream_fuzz
+    PRIVATE OBS::libobs CURL::libcurl m ${LIBFUZZER_LIBRARY} stdc++
+  )
+else()
+  target_link_libraries(wifi_stream_fuzz PRIVATE OBS::libobs CURL::libcurl ${LIBFUZZER_LIBRARY})
+endif()
+set_target_properties(wifi_stream_fuzz PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/script/fuzz")
