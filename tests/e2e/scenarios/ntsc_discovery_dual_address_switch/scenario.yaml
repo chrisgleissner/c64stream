@@ -2,7 +2,7 @@ name: NTSC discovery, dual-address recovery and switch
 format: NTSC
 preset: Default
 packet_source: mock
-mock_rest_port: 8080
+mock_rest_port: 80 # the port of a device: its identity is checked before an address is used
 mock_devices:
   # The addresses intentionally share a unique ID, as a real C64U connected
   # through Wi-Fi and Ethernet does.  Only .3 supplies UDP A/V.

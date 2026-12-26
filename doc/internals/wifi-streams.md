@@ -78,7 +78,8 @@ video processor thread after a second without a picture, or of the worker while 
 | Wi-Fi | the sound is refused or gets no answer | the picture goes on; the sound is asked for again after 5, 10, 20 ... 320 s, not when another receiver has it | Wi-Fi |
 | Ethernet, Wi-Fi | the picture arrives, but the status or the next link says otherwise | after 5 s status and next link follow the running stream, and tries of Ethernet are planned again | the same |
 | any | the stop of an unused stream is not confirmed | again after 2, 4, 8, 16 and 32 s, then given up with a log line | the same |
-| Ethernet | 30 s, 5 min and 10 min of Ethernet, Automatic | confirm the known other address or start discovery | the same |
+| Ethernet | 30 s after the start and twice more, 5 min apart, Automatic | confirm the known other address or start discovery | the same |
+| any | **Take Over Wi-Fi Stream** | one Wi-Fi start that may replace the receiver that is shown | Wi-Fi, or as after a refusal |
 | any | setting changed | Automatic keeps the running link and tries Ethernet at once; otherwise start over the chosen link | the chosen link |
 | any | another device selected | start over; the previous device is stopped by the queue in `c64-device-switch.c` | None |
 | any | source closed | no further start; the streams of this source are stopped | end |
