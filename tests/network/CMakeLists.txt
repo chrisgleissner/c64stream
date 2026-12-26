@@ -387,6 +387,29 @@ foreach(palette_test c64_device_palette c64_palette_follow)
   add_test(NAME ${palette_test} COMMAND test_${palette_test})
 endforeach()
 
+# Wi-Fi streams: decoders against the vectors that the firmware and its clients share.
+add_executable(test_c64_wifi_video test_c64_wifi_video.c ${CMAKE_SOURCE_DIR}/src/network/c64-wifi-video.c)
+add_executable(
+  test_c64_wifi_audio
+  test_c64_wifi_audio.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-wifi-audio.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-audio-timeline.c
+)
+foreach(wifi_test c64_wifi_video c64_wifi_audio)
+  target_include_directories(
+    test_${wifi_test}
+    PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/network ${CMAKE_SOURCE_DIR}/src/audio
+  )
+  target_compile_definitions(
+    test_${wifi_test}
+    PRIVATE C64_WIFI_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/wifi_stream_vectors.txt"
+  )
+  if(UNIX)
+    target_link_libraries(test_${wifi_test} PRIVATE m)
+  endif()
+  add_test(NAME ${wifi_test} COMMAND test_${wifi_test})
+endforeach()
+
 # Discovery and device switch tests also run in the macOS and Windows CI
 # builds (see .github/scripts). On Windows the test executables need the OBS
 # and libcurl DLLs, which live next to the imported libraries.
@@ -400,6 +423,8 @@ set(
   c64_ingest_filter
   c64_palette_follow
   c64_stream_control
+  c64_wifi_audio
+  c64_wifi_video
 )
 if(WIN32)
   foreach(test_name IN LISTS C64_PLATFORM_CI_TESTS)

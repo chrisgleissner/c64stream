@@ -215,11 +215,13 @@ target_sources(
     src/util/c64-version.c
     src/audio/c64-audio.c
     src/audio/c64-audio-timeline.c
+    src/audio/c64-wifi-audio.c
     src/network/c64-rest-client.c
     src/network/c64-network.c
     src/network/c64-network-buffer.c
     src/network/c64-protocol.c
     src/network/c64-stream-control.c
+    src/network/c64-wifi-video.c
     src/video/c64-video.c
     src/video/c64-effect-afterglow.c
     src/video/c64-effect-geometry.c
