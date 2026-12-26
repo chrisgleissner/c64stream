@@ -168,8 +168,8 @@ Wi-Fi sound. These rules apply instead:
 - **Port.** Each link has its own ports. Ethernet uses the configured ones, and Wi-Fi those 10 above
   (`c64_wifi_port_step`; 20 above when the configured ports are 10 apart, below them at the end of the range). At a
   change of the link the old sockets are closed. A late packet of the other link therefore reaches no socket, also when
-  both interfaces of the device have the same address. When the user makes a former Wi-Fi port the port for Ethernet, its
-  sound is silent for 5 seconds after the Wi-Fi socket was closed.
+  both interfaces of the device have the same address. When a former port of one link becomes a port of the other one, its
+  sound is silent for 5 seconds after the change.
 - **Sender** (`c64-sound-sender.h`). After each start, `GET /v1/streams` has to show the entry of this source: stream,
   interface and receiver. Only its `source_ip` is heard. Until the list has answered, or without such an entry, the sound is
   silent.
@@ -200,7 +200,7 @@ statistics of coded data. Packets that are repeated, late or out of a new sequen
 the timeline are cleared at every start.
 
 A filled gap is never louder than the sound that it was made from: each side stays within its peak of the last 20 ms. It is
-made only from sound that was played. When a packet is dropped behind the receiver, the history starts again.
+made only from sound that was played. A gap is silent after 40 ms, so sound from before a long gap fills no later one. When a packet is dropped behind the receiver, the history starts again.
 
 ### The previous device at another address
 
@@ -215,6 +215,8 @@ The device sends each stream to one receiver over Ethernet and to one over Wi-Fi
 The source never does that by itself. It reads `GET /v1/streams` directly before every start, wired ones
 included, and once after it, because the two requests are not one step.
 
+- A stream of the other link that goes to the ports of the next start was left by a program that was killed. It is ended first,
+  and the list is read again.
 - The ports of the next stream are bound before its start. When another program has them, the running stream goes on.
 - A link is in use when its picture or sound goes to another address or port than those of this source. A bus trace over
   Ethernet counts too, because a wired picture ends it.
