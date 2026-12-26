@@ -101,6 +101,36 @@ bool c64_rest_stream_start_with_outcome(c64_rest_client_t *client, bool audio, c
                                         c64_rest_outcome_t *outcome, long *status);
 bool c64_rest_stream_stop_with_outcome(c64_rest_client_t *client, bool audio, c64_rest_outcome_t *outcome,
                                        long *status);
+
+/* Options of the streams over Wi-Fi, with the names and values of the REST API. */
+typedef struct {
+    int frame_interval;       /* 1..255: send at most one picture in this many */
+    bool palette;             /* send the device palette with the picture */
+    const char *channel_mode; /* "auto", "stereo" or "mono" */
+    int sample_rate;          /* 48000 or 24000 */
+} c64_rest_wifi_options_t;
+
+/* One running video or audio stream, as GET /v1/streams lists it. */
+typedef struct {
+    bool audio;
+    bool wifi;
+    char receiver[64];  /* "address:port" the stream goes to */
+    char source_ip[64]; /* address of the device the stream comes from */
+} c64_rest_stream_t;
+
+/* The calls below log a failure for debugging only: their callers expect it
+ * and tell the user what it means. */
+
+/* Lists the running streams. Firmware without Wi-Fi streams answers 404. */
+bool c64_rest_stream_list(c64_rest_client_t *client, c64_rest_stream_t *streams, size_t max_streams, size_t *count,
+                          c64_rest_outcome_t *outcome, long *status);
+bool c64_rest_parse_streams(const char *json, c64_rest_stream_t *streams, size_t max_streams, size_t *count);
+/* Starts the picture over Ethernet to find out whether it arrives. */
+bool c64_rest_stream_probe(c64_rest_client_t *client, const char *destination);
+bool c64_rest_stream_start_wifi(c64_rest_client_t *client, bool audio, const char *destination,
+                                const c64_rest_wifi_options_t *options, c64_rest_outcome_t *outcome, long *status);
+bool c64_rest_stream_stop_wifi(c64_rest_client_t *client, bool audio);
+
 bool c64_rest_machine_input(c64_rest_client_t *client, const char *json);
 bool c64_rest_machine_input_with_outcome(c64_rest_client_t *client, const char *json, c64_rest_outcome_t *outcome,
                                          long *status);

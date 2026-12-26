@@ -24,6 +24,9 @@ See <https://www.gnu.org/licenses/> for details.
 // these keeps such a stall from freezing a device switch for five seconds,
 // and the caller falls back to the control port (see c64-stream-control.c).
 #define C64_REST_STREAM_CONTROL_TIMEOUT_MS 1500L
+// Stopping a Wi-Fi picture stream sends the stored pictures first, which can
+// take up to a second.
+#define C64_REST_WIFI_STOP_TIMEOUT_MS 3000L
 #define C64_REST_MAX_RESPONSE_BYTES (1024U * 1024U)
 
 struct c64_rest_client {
@@ -40,7 +43,19 @@ struct c64_rest_client {
     long timeout_cap_ms;
     // Bound for the request currently being made under the mutex, 0 for none.
     long call_timeout_ms;
+    // Set while a request runs whose failure is an expected answer: its caller
+    // reports the result, so the request itself is logged for debugging only.
+    bool call_quiet;
 };
+
+static void c64_rest_log_failure(const c64_rest_client_t *client)
+{
+    if (client->call_quiet) {
+        C64_LOG_DEBUG(REST_LOG_PREFIX "%s", client->error_msg);
+    } else {
+        C64_LOG_ERROR(REST_LOG_PREFIX "%s", client->error_msg);
+    }
+}
 
 static void c64_rest_apply_timeout(c64_rest_client_t *client, long timeout_seconds)
 {
@@ -478,6 +493,14 @@ static const char *c64_strip_c64u_prefix(const char *path)
     return path + strlen(prefix);
 }
 
+// Without a callback, curl writes the answer to the standard output of OBS.
+static size_t discard_callback(void *contents, size_t size, size_t nmemb, void *userp)
+{
+    (void)contents;
+    (void)userp;
+    return size * nmemb;
+}
+
 static size_t write_callback(void *contents, size_t size, size_t nmemb, void *userp)
 {
     size_t realsize = size * nmemb;
@@ -725,6 +748,8 @@ static bool http_request_ex_locked(c64_rest_client_t *client, const char *method
     if (response) {
         curl_easy_setopt(client->curl, CURLOPT_WRITEFUNCTION, write_callback);
         curl_easy_setopt(client->curl, CURLOPT_WRITEDATA, response);
+    } else {
+        curl_easy_setopt(client->curl, CURLOPT_WRITEFUNCTION, discard_callback);
     }
 
     // Perform request
@@ -749,7 +774,7 @@ static bool http_request_ex_locked(c64_rest_client_t *client, const char *method
         // Transport failure — no HTTP response. last_status stays 0 / UNREACHABLE.
         snprintf(client->error_msg, sizeof(client->error_msg), "HTTP %s %s failed (curl %d): %s", method, url, (int)res,
                  curl_easy_strerror(res));
-        C64_LOG_ERROR(REST_LOG_PREFIX "%s", client->error_msg);
+        c64_rest_log_failure(client);
         return false;
     }
 
@@ -765,7 +790,7 @@ static bool http_request_ex_locked(c64_rest_client_t *client, const char *method
     if (http_code < 200 || http_code >= 300) {
         snprintf(client->error_msg, sizeof(client->error_msg), "HTTP %s %s returned status %ld", method, url,
                  http_code);
-        C64_LOG_ERROR(REST_LOG_PREFIX "%s", client->error_msg);
+        c64_rest_log_failure(client);
         return false;
     }
 
@@ -854,6 +879,164 @@ bool c64_rest_stream_stop_with_outcome(c64_rest_client_t *client, bool audio, c6
         *status = client->last_status;
     }
     pthread_mutex_unlock(&client->mutex);
+    return ok;
+}
+
+// Runs one request whose failure the caller reports itself.
+static bool c64_rest_quiet_request(c64_rest_client_t *client, const char *method, const char *endpoint,
+                                   const char *query, long timeout_ms, response_buffer_t *response,
+                                   c64_rest_outcome_t *outcome, long *status)
+{
+    pthread_mutex_lock(&client->mutex);
+    client->call_timeout_ms = timeout_ms;
+    client->call_quiet = true;
+    const bool ok = http_request_ex_locked(client, method, endpoint, query, NULL, 0, response, false);
+    client->call_timeout_ms = 0;
+    client->call_quiet = false;
+    if (outcome) {
+        *outcome = client->last_outcome;
+    }
+    if (status) {
+        *status = client->last_status;
+    }
+    pthread_mutex_unlock(&client->mutex);
+    return ok;
+}
+
+bool c64_rest_stream_probe(c64_rest_client_t *client, const char *destination)
+{
+    char query[96];
+    if (!client || !destination || snprintf(query, sizeof(query), "ip=%s", destination) >= (int)sizeof(query)) {
+        return false;
+    }
+    return c64_rest_quiet_request(client, "PUT", "/v1/streams/video:start", query, C64_REST_STREAM_CONTROL_TIMEOUT_MS,
+                                  NULL, NULL, NULL);
+}
+
+bool c64_rest_stream_start_wifi(c64_rest_client_t *client, bool audio, const char *destination,
+                                const c64_rest_wifi_options_t *options, c64_rest_outcome_t *outcome, long *status)
+{
+    if (!client || !destination || !destination[0] || !options) {
+        return false;
+    }
+    char query[160];
+    const int length = audio ? snprintf(query, sizeof(query), "ip=%s&channel_mode=%s&sample_rate=%d", destination,
+                                        options->channel_mode, options->sample_rate)
+                             : snprintf(query, sizeof(query), "ip=%s&frame_interval=%d&palette=%d", destination,
+                                        options->frame_interval, options->palette ? 1 : 0);
+    if (length < 0 || length >= (int)sizeof(query)) {
+        return false;
+    }
+    return c64_rest_quiet_request(client, "PUT",
+                                  audio ? "/v1/streams/audio:start_wifi" : "/v1/streams/video:start_wifi", query,
+                                  C64_REST_STREAM_CONTROL_TIMEOUT_MS, NULL, outcome, status);
+}
+
+bool c64_rest_stream_stop_wifi(c64_rest_client_t *client, bool audio)
+{
+    if (!client) {
+        return false;
+    }
+    return c64_rest_quiet_request(client, "PUT", audio ? "/v1/streams/audio:stop_wifi" : "/v1/streams/video:stop_wifi",
+                                  NULL, C64_REST_WIFI_STOP_TIMEOUT_MS, NULL, NULL, NULL);
+}
+
+// Copies the value of a key of the object between start ('{') and end ('}').
+static bool json_object_value(const char *start, const char *end, const char *key, char *out, size_t out_size)
+{
+    const size_t key_length = strlen(key);
+    const char *p = start + 1;
+    while (p < end) {
+        if (*p != '"') {
+            p++;
+            continue;
+        }
+        const char *name = p + 1;
+        p = skip_json_string(p, end);
+        const char *value = p;
+        while (value < end && isspace((unsigned char)*value)) {
+            value++;
+        }
+        if (value >= end || *value != ':') {
+            continue; // a string value, not a key
+        }
+        p = value + 1;
+        if (value > name && (size_t)(p - name) > key_length && !strncmp(name, key, key_length) &&
+            name[key_length] == '"') {
+            return parse_json_token_string(p, end, out, out_size, NULL);
+        }
+        while (p < end && isspace((unsigned char)*p)) {
+            p++;
+        }
+        if (p < end && *p == '"') {
+            p = skip_json_string(p, end);
+        }
+    }
+    return false;
+}
+
+bool c64_rest_parse_streams(const char *json, c64_rest_stream_t *streams, size_t max_streams, size_t *count)
+{
+    if (!json || !streams || !count) {
+        return false;
+    }
+    *count = 0;
+    const char *end = json + strlen(json);
+    const char *p = strstr(json, "\"streams\"");
+    p = p ? strchr(p, '[') : NULL;
+    if (!p) {
+        return false;
+    }
+    for (p++; p < end && *p != ']'; p++) {
+        if (*p != '{') {
+            continue;
+        }
+        const char *close = p;
+        while (close < end && *close != '}') {
+            close = *close == '"' ? skip_json_string(close, end) : close + 1;
+        }
+        if (close >= end) {
+            return false;
+        }
+        char kind[16] = "";
+        char interface[16] = "";
+        c64_rest_stream_t stream = {0};
+        json_object_value(p, close, "stream", kind, sizeof(kind));
+        json_object_value(p, close, "interface", interface, sizeof(interface));
+        json_object_value(p, close, "source_ip", stream.source_ip, sizeof(stream.source_ip));
+        json_object_value(p, close, "ip", stream.receiver, sizeof(stream.receiver));
+        stream.audio = !strcmp(kind, "audio");
+        stream.wifi = !strcmp(interface, "wifi");
+        if ((stream.audio || !strcmp(kind, "video")) && *count < max_streams) {
+            streams[(*count)++] = stream;
+        }
+        p = close;
+    }
+    return p < end;
+}
+
+bool c64_rest_stream_list(c64_rest_client_t *client, c64_rest_stream_t *streams, size_t max_streams, size_t *count,
+                          c64_rest_outcome_t *outcome, long *status)
+{
+    if (!client || !streams || !count) {
+        return false;
+    }
+    *count = 0;
+    response_buffer_t response = {0};
+    bool ok = c64_rest_quiet_request(client, "GET", "/v1/streams", NULL, C64_REST_STREAM_CONTROL_TIMEOUT_MS, &response,
+                                     outcome, status);
+    if (ok) {
+        char *json = malloc(response.size + 1);
+        if (json) {
+            if (response.size > 0) {
+                memcpy(json, response.data, response.size);
+            }
+            json[response.size] = '\0';
+        }
+        ok = c64_rest_parse_streams(json, streams, max_streams, count);
+        free(json);
+    }
+    free(response.data);
     return ok;
 }
 
