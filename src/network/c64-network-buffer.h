@@ -10,6 +10,7 @@ See <https://www.gnu.org/licenses/> for details.
 
 #define NETWORK_LOG_PREFIX "📡 NETWORK:"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <pthread.h>
@@ -60,7 +61,8 @@ void c64_network_buffer_set_delay(struct c64_network_buffer *buf, size_t video_d
 // Push packet from network thread (timestamp in nanoseconds, converted internally to microseconds)
 void c64_network_buffer_push_video(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
                                    uint64_t timestamp_ns);
-void c64_network_buffer_push_audio(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
+/* Returns false when the packet was dropped. */
+bool c64_network_buffer_push_audio(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
                                    uint64_t timestamp_ns);
 
 // Pop the latest aligned pair for render thread

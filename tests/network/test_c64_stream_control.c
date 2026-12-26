@@ -313,6 +313,7 @@ TEST(unknown_destination_404_is_a_refusal_not_a_missing_request)
         struct c64_source ctx = {0};
         ctx.stream_control_transport = transports[i];
         ctx.rest_client = kDummyClient;
+        ctx.has_stream_list = true;
         g_rest.start_outcome = C64_REST_NOT_SUPPORTED;
         g_rest.start_status = 404;
 

@@ -44,14 +44,17 @@ static bool take_over_clicked(obs_properties_t *props, obs_property_t *property,
 
 static void add_status(obs_properties_t *props, struct c64_source *context)
 {
-    char status[384];
-    char label[512];
+    char status[512];
+    char label[768];
     snprintf(label, sizeof(label), "%s: %s", obs_module_text("LinkStatus"),
              c64_link_status_text(context, status, sizeof(status)));
     obs_property_t *prop = obs_properties_add_text(props, "link_status", label, OBS_TEXT_INFO);
     const long link_status = os_atomic_load_long(&context->link_status);
-    const bool good = link_status == C64_LINK_STATUS_IDLE || link_status == C64_LINK_STATUS_ETHERNET ||
-                      (link_status == C64_LINK_STATUS_WIFI && !os_atomic_load_bool(&context->wifi_lossy));
+    const bool good = link_status == C64_LINK_STATUS_IDLE ||
+                      ((link_status == C64_LINK_STATUS_ETHERNET ||
+                        (link_status == C64_LINK_STATUS_WIFI && !os_atomic_load_bool(&context->wifi_lossy))) &&
+                       !os_atomic_load_bool(&context->sound_sender_unknown) &&
+                       !os_atomic_load_bool(&context->sound_format_unknown));
     obs_property_text_set_info_type(prop, good ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
 
     prop = obs_properties_add_button2(props, "wifi_take_over", obs_module_text("WifiTakeOver"), take_over_clicked,

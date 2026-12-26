@@ -25,6 +25,9 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-av-sync.h"
 #include "c64-source.h"
 
+// Refused for this long, with no other sound, before the user is told.
+#define C64_UNKNOWN_SENDER_NS (5ULL * 1000000000ULL)
+
 struct c64_wifi_audio_target {
     struct c64_source *context;
     uint64_t packet_time;
@@ -37,7 +40,10 @@ static void c64_audio_queue_packet(struct c64_source *context, const uint8_t *pa
 {
     uint8_t sealed[C64_AUDIO_SEALED_SIZE];
     c64_audio_seal(packet, sealed);
-    (void)c64_network_fifo_push_tagged(&context->audio_fifo, sealed, sizeof(sealed), packet_time, from_handover, false);
+    if (!c64_network_fifo_push_tagged(&context->audio_fifo, sealed, sizeof(sealed), packet_time, from_handover,
+                                      false)) {
+        os_atomic_inc_long(&context->sound_not_played);
+    }
 }
 
 // Queues sound of the Wi-Fi stream, which its receiver hands out as packets of
@@ -54,6 +60,9 @@ static void c64_audio_take_wifi_packet(struct c64_source *context, struct c64_wi
                                        size_t size)
 {
     const uint64_t blocks_lost = audio->blocks_lost;
+    if (os_atomic_set_long(&context->sound_not_played, 0) != 0) {
+        c64_wifi_audio_forget(audio);
+    }
     const enum c64_wifi_audio_result result = c64_wifi_audio_feed(audio, packet, size);
     if (result == C64_WIFI_AUDIO_MALFORMED) {
         os_atomic_inc_long(&context->wifi_malformed);
@@ -66,6 +75,44 @@ static void c64_audio_take_wifi_packet(struct c64_source *context, struct c64_wi
                                                              (long)(audio->blocks_lost - blocks_lost));
 }
 
+// Senders of the sound port that are no wired stream: they have sent a packet of
+// another length than it has.
+struct c64_other_lengths {
+    uint32_t senders[8];
+    unsigned next;
+};
+
+static bool c64_audio_sends_other_lengths(struct c64_other_lengths *other, uint32_t sender, size_t size)
+{
+    for (size_t i = 0; i < 8; i++) {
+        if (other->senders[i] == sender) {
+            return true;
+        }
+    }
+    if (size == C64_AUDIO_PLAIN_SIZE) {
+        return false;
+    }
+    other->senders[other->next++ % 8] = sender;
+    return true;
+}
+
+// All sound of the device comes from an address that it does not name. A proxy or
+// a container can change it, and a guess could play noise.
+static void c64_audio_note_unknown_sender(struct c64_source *context, uint32_t sender, uint64_t *since_ns)
+{
+    const uint64_t now = os_gettime_ns();
+    if (now - context->last_audio_packet_time < C64_UNKNOWN_SENDER_NS) {
+        *since_ns = 0;
+    } else if (!*since_ns) {
+        *since_ns = now;
+    } else if (now - *since_ns >= C64_UNKNOWN_SENDER_NS && !os_atomic_set_bool(&context->sound_sender_unknown, true)) {
+        C64_LOG_WARNING("" AUDIO_LOG_PREFIX " Sound from %u.%u.%u.%u stays silent: the device does not name this "
+                        "address as the source of its stream",
+                        C64_IPV4_ARGS(sender));
+        c64_source_request_properties_refresh(context);
+    }
+}
+
 // Audio thread function
 void *audio_thread_func(void *data)
 {
@@ -74,8 +121,10 @@ void *audio_thread_func(void *data)
     uint32_t wouldblock_spins = 0;
     struct c64_wifi_audio *wifi_audio = NULL; // allocated by the first Wi-Fi packet
     struct c64_wifi_audio_target wifi_target = {.context = context};
-    uint32_t packed_sender = 0;
+    struct c64_other_lengths other_lengths = {0};
+    uint64_t unknown_since_ns = 0;
     struct c64_audio_sequence plain_sequence = C64_AUDIO_PLAIN_SEQUENCE;
+    struct c64_audio_sequence unproven_sequence = C64_AUDIO_UNPROVEN_SEQUENCE;
     struct c64_audio_sequence packed_sequence = C64_AUDIO_PACKED_SEQUENCE;
 
     C64_LOG_DEBUG("" AUDIO_LOG_PREFIX " Audio receiver thread started on port %u", context->audio_port);
@@ -145,13 +194,6 @@ void *audio_thread_func(void *data)
         // Keep the socket receive path minimal to avoid receiver-side backpressure.
         // No parsing, no sorting, no per-packet logging, no blocking.
         const uint32_t sender = sender_addr.sin_addr.s_addr;
-        const enum c64_wifi_audio_kind kind =
-            received > 0 ? c64_wifi_audio_kind(packet, (size_t)received, sender, &packed_sender) : C64_WIFI_AUDIO_PLAIN;
-        const bool wifi = kind != C64_WIFI_AUDIO_PLAIN;
-        const bool opening = wifi && received == C64_WIFI_AUDIO_OPENING_SIZE;
-        if (!opening && received <= C64_WIFI_AUDIO_HEADER_SIZE) {
-            continue;
-        }
 
         // Ingest ownership filter: drop packets from a sender that is not the
         // expected peer (e.g. an abandoned device still streaming).
@@ -167,12 +209,26 @@ void *audio_thread_func(void *data)
             continue;
         }
 
-        if (!c64_packet_on_active_link(context, wifi, from_handover)) {
+        if (context->sound_from_ns && os_gettime_ns() < context->sound_from_ns) {
+            continue; // may be late Wi-Fi sound
+        }
+
+        // The port and the sender decide how the packet is read, never its content.
+        const c64_sound_format_t format =
+            from_handover
+                ? c64_sound_format(&context->handover_sound_senders, context->socket_link, 0, sender)
+                : c64_sound_format(&context->sound_senders, context->socket_link, context->wifi_sender_ip, sender);
+        const bool other_length = c64_audio_sends_other_lengths(&other_lengths, sender, (size_t)received);
+        if (format == C64_SOUND_NONE || (format == C64_SOUND_BY_LENGTH && other_length)) {
+            c64_audio_note_unknown_sender(context, sender, &unknown_since_ns);
             continue;
         }
-        // Unclear content is played only if the link in use agrees with it.
-        if (kind == C64_WIFI_AUDIO_UNCLEAR &&
-            (from_handover || os_atomic_load_long(&context->active_link) != C64_LINK_WIFI)) {
+        const bool wifi = format == C64_SOUND_PACKED;
+        const bool opening = wifi && received == C64_WIFI_AUDIO_OPENING_SIZE;
+        if (wifi ? !opening && received <= C64_WIFI_AUDIO_HEADER_SIZE : received != C64_AUDIO_PLAIN_SIZE) {
+            continue;
+        }
+        if (!c64_packet_on_active_link(context, wifi, from_handover)) {
             continue;
         }
         if (opening) {
@@ -185,8 +241,11 @@ void *audio_thread_func(void *data)
 
         const uint64_t packet_time = os_gettime_ns();
         const uint16_t number = (uint16_t)packet[0] | ((uint16_t)packet[1] << 8);
-        if (!c64_audio_sequence_take(wifi ? &packed_sequence : &plain_sequence, number, sender, packet_time)) {
-            if (wifi || plain_sequence.playing) {
+        struct c64_audio_sequence *sequence = wifi                            ? &packed_sequence
+                                              : format == C64_SOUND_BY_LENGTH ? &unproven_sequence
+                                                                              : &plain_sequence;
+        if (!c64_audio_sequence_take(sequence, number, sender, packet_time)) {
+            if (wifi || sequence->playing) {
                 continue;
             }
             // Silence holds the place of the first packets, which begin the timeline.
@@ -194,6 +253,9 @@ void *audio_thread_func(void *data)
         }
         context->last_udp_packet_time = packet_time; // DEPRECATED - kept for compatibility
         context->last_audio_packet_time = packet_time;
+        if (os_atomic_set_bool(&context->sound_sender_unknown, false)) {
+            c64_source_request_properties_refresh(context);
+        }
 
         // Ensure shared synthetic start time is initialized on first packet receipt.
         c64_try_init_stream_start_ns(context, packet_time, "audio packet recv");
@@ -444,6 +506,7 @@ void c64_process_audio_packet(struct c64_source *context, const uint8_t *audio_d
     }
     uint8_t muted[C64_AUDIO_SEALED_SIZE] = {0};
     if (!c64_audio_guard_allows(audio_data, data_size)) {
+        os_atomic_inc_long(&context->sound_not_played);
         const uint64_t now = os_gettime_ns();
         context->audio_refused++;
         if (context->audio_refused_log_ns == 0 || now - context->audio_refused_log_ns >= 60000000000ULL) {
@@ -486,6 +549,7 @@ void c64_process_audio_packet(struct c64_source *context, const uint8_t *audio_d
                                      now_slot, &packet_index, &conceal_gap)
             : c64_audio_timeline_advance(&context->audio_timeline, packet_seq, now_slot, &packet_index, &conceal_gap);
     if (action == C64_AUDIO_SEQ_DROP) {
+        os_atomic_inc_long(&context->sound_not_played);
         c64_audio_log_network_errors(context, false);
         return;
     }

@@ -126,12 +126,12 @@ static void debug_verify_buffer_ordering(struct packet_ring_buffer *rb, const ch
 // Generic ring buffer operations using macros to work with both buffer types
 
 // Generic packet ring buffer push with sequence-based ordering
-static void rb_push(struct packet_ring_buffer *rb, const uint8_t *data, size_t len, uint64_t ts)
+static bool rb_push(struct packet_ring_buffer *rb, const uint8_t *data, size_t len, uint64_t ts)
 {
     // Validate packet size based on type
     size_t min_header_size = (rb->type == BUFFER_TYPE_VIDEO) ? 6 : 2; // Video needs seq+frame+line, audio needs seq
     if (!rb || !data || len < min_header_size) {
-        return;
+        return false;
     }
 
     /*
@@ -190,7 +190,7 @@ static void rb_push(struct packet_ring_buffer *rb, const uint8_t *data, size_t l
             last_full_log_time = now;
         }
         pthread_mutex_unlock(&rb->mutex);
-        return;
+        return false;
     } else if (utilization_percent >= 90) {
         // Warn when approaching capacity (but don't spam logs)
         static uint64_t last_warn_log_time = 0;
@@ -333,6 +333,7 @@ static void rb_push(struct packet_ring_buffer *rb, const uint8_t *data, size_t l
     // Verify buffer ordering in debug builds
     debug_verify_buffer_ordering(rb, type_name);
     pthread_mutex_unlock(&rb->mutex);
+    return true;
 }
 
 // Pop the oldest packet (FIFO order) - essential for proper frame assembly (LOCK-FREE)
@@ -766,16 +767,16 @@ void c64_network_buffer_push_video(struct c64_network_buffer *buf, const uint8_t
     rb_push(&buf->video, data, len, timestamp_us);
 }
 
-void c64_network_buffer_push_audio(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
+bool c64_network_buffer_push_audio(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
                                    uint64_t timestamp_ns)
 {
     if (!buf || !data) {
-        return;
+        return false;
     }
 
     // Convert nanoseconds to microseconds for internal storage
     uint64_t timestamp_us = timestamp_ns / 1000;
-    rb_push(&buf->audio, data, len, timestamp_us);
+    return rb_push(&buf->audio, data, len, timestamp_us);
 }
 
 // Check if oldest packet in buffer has been delayed long enough

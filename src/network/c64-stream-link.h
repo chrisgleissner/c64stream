@@ -58,6 +58,9 @@ typedef enum {
     C64_LINK_STATUS_WIFI_DOWN,        /* the device is not connected to Wi-Fi */
     C64_LINK_STATUS_WIFI_UNREACHABLE, /* the device cannot find this computer over Wi-Fi */
     C64_LINK_STATUS_WIFI_IN_USE,      /* another receiver has the Wi-Fi stream */
+    C64_LINK_STATUS_ETHERNET_IN_USE,  /* another receiver has the wired stream */
+    C64_LINK_STATUS_BOTH_IN_USE,
+    C64_LINK_STATUS_UNKNOWN_FORMAT,   /* other receivers have both */
     C64_LINK_STATUS_WIFI_NEEDS_REST,  /* the legacy control protocol cannot start it */
     C64_LINK_STATUS_WIFI_FAILED,      /* any other refusal */
     C64_LINK_STATUS_PASSWORD,         /* the device asks for another password */

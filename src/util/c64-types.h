@@ -23,6 +23,8 @@ See <https://www.gnu.org/licenses/> for details.
 #include "audio/c64-audio-timeline.h"
 #include "c64-network-fifo.h"
 #include "c64-stream-link.h"
+#include "c64-rest-stream.h"
+#include "c64-sound-sender.h"
 #include "c64-wifi-start.h"
 #include "c64-effect-afterglow.h"
 #include "c64-color.h"
@@ -266,6 +268,11 @@ struct c64_source {
     // Network
     socket_t video_socket;
     socket_t audio_socket;
+    c64_link_t socket_link;   // link whose ports they have; set before the receivers start
+    uint32_t socket_ports[2]; // the ports of picture and sound, 0 while closed
+    socket_t held_sockets[2]; // bound for the next start, see c64_link_hold_ports
+    uint32_t held_ports[2];   // 0 for none
+    uint64_t sound_from_ns;   // earlier sound is not played, see c64_ports_quiet_until
     socket_t control_socket;
     pthread_t video_thread;
     pthread_t video_processor_thread;
@@ -485,13 +492,21 @@ struct c64_source {
     } wifi_settings;
     volatile long link_settings_changed; // set by the UI thread, taken by the retry worker
     volatile long link_device_changed;
-    char wifi_take_over_from[64];       // the user takes the Wi-Fi stream over from this receiver; under config_mutex
-    volatile long link_probe_wanted;    // the processor thread asks the retry worker to check the other link
-    volatile long active_link;          // c64_link_t whose packets the receive threads take
-    volatile long link_status;          // c64_link_status_t shown in Properties
-    char wifi_other_receiver[64];       // who has the Wi-Fi stream; under config_mutex
-    volatile uint32_t wifi_sender_ip;   // address the Wi-Fi stream comes from, 0 while unknown (network byte order)
-    volatile long wired_probe_packets;  // wired packets that arrived while Wi-Fi was in use
+    char take_over_from[64];                // the user takes a stream over from this receiver; under config_mutex
+    c64_link_t take_over_link;              // of that stream; under config_mutex
+    volatile long link_probe_wanted;        // the processor thread asks the retry worker to check the other link
+    volatile long active_link;              // c64_link_t whose packets the receive threads take
+    volatile long link_status;              // c64_link_status_t shown in Properties
+    char wifi_other_receiver[64];           // who has the Wi-Fi stream; under config_mutex
+    char wired_other_receiver[64];          // who has the wired one
+    volatile bool other_link_free;          // nobody uses the link that the setting excludes
+    volatile uint32_t wifi_sender_ip;       // address the Wi-Fi stream comes from, 0 while unknown (network byte order)
+    struct c64_sound_senders sound_senders; // who may be heard; written by the retry worker
+    struct c64_sound_senders handover_sound_senders; // the same for the previous device
+    volatile bool sound_sender_unknown;              // all sound comes from an address that may not be heard
+    volatile long sound_not_played;                  // received sound packets that were dropped behind the receiver
+    volatile bool sound_format_unknown;              // the device sends our sound in a format that is not played
+    uint64_t late_start_ns;             // retry worker: a start without an answer can run until then, 0 for none
     volatile uint64_t link_check_at_ns; // next run of the worker for the link, 0 for none; see c64_link_plan_check
     uint64_t link_started_ns;           // first accepted start since the last picture, 0 for none; retry worker only
     volatile bool wifi_lossy;           // the Wi-Fi stream loses packets now
@@ -507,8 +522,17 @@ struct c64_source {
     uint64_t wifi_loss_seen_ns;
     // Retry worker only.
     struct c64_stream_link stream_link;
-    char wifi_take_over_now[64]; // permission for the start of this attempt
-    uint64_t sound_retry_at_ns;  // next start of a refused Wi-Fi sound, 0 for none
+    char take_over_now[64]; // permission for the start of this attempt
+    c64_link_t take_over_now_link;
+    bool has_stream_list; // the device has answered GET /v1/streams
+    bool ethernet_in_use; // another receiver refused this attempt the wired stream
+    // A list that was just read, for the start that follows at once.
+    c64_rest_stream_t fresh_streams[C64_REST_MAX_STREAMS];
+    size_t fresh_count;
+    long fresh_status;
+    bool fresh_listed;
+    uint64_t fresh_at_ns;       // 0 for none
+    uint64_t sound_retry_at_ns; // next look for a missing sound, 0 for none
     uint64_t sound_retry_wait_ns;
     uint64_t stop_retry_at_ns; // next stop of a stream that is not used, 0 for none
     int stop_attempts;
@@ -529,6 +553,8 @@ struct c64_source {
     char wifi_host[64];
     char wifi_video_dest[C64_STREAM_DEST_MAX];
     char wifi_audio_dest[C64_STREAM_DEST_MAX];
+    char wired_video_dest[C64_STREAM_DEST_MAX];
+    char wired_audio_dest[C64_STREAM_DEST_MAX];
     // Address that control requests go to while the configured one does not
     // answer, empty otherwise. Under config_mutex.
     char link_host[64];

@@ -7,7 +7,7 @@
 #include "fake_ultimate.h"
 
 enum { FAKE_ETHERNET = 0, FAKE_WIFI = 1 };
-enum { FAKE_VIDEO = 0, FAKE_AUDIO = 1 };
+enum { FAKE_VIDEO = 0, FAKE_AUDIO = 1, FAKE_DEBUG = 2 };
 
 #define FAKE_WIRED_IP "192.0.2.20"
 #define FAKE_WIFI_IP "192.0.2.21"
@@ -24,7 +24,9 @@ typedef struct {
     bool answers_lost; // every request is carried out, but its answer does not arrive
     bool lost;         // the same for the request in progress
     // Observations, under lock
-    char receiver[2][2][64]; // by link and kind, empty while stopped
+    char receiver[2][3][64]; // by link and kind, empty while stopped
+    char wired_ip[64];       // source of the wired streams
+    char encoding[16];       // of all streams, empty for the real ones
     char log[4096];          // one request a line
     int requests;
     // Called with the lock held when a wired picture starts.
@@ -44,15 +46,22 @@ static void fake_wifi_list(const fake_wifi_device_t *device, char *body, size_t 
 {
     size_t used = (size_t)snprintf(body, size, "{\n  \"streams\" : [");
     const char *separator = "";
-    for (int kind = 0; kind < 2; kind++) {
+    for (int kind = 0; kind < 3; kind++) {
         for (int link = 0; link < 2; link++) {
             if (device->receiver[link][kind][0]) {
-                used +=
-                    (size_t)snprintf(body + used, size - used,
-                                     "%s\n    { \"stream\" : \"%s\", \"interface\" : \"%s\", \"source_ip\" : \"%s\","
-                                     " \"ip\" : \"%s\", \"stops_in_ms\" : 0 }",
-                                     separator, kind ? "audio" : "video", link ? "wifi" : "ethernet",
-                                     link ? FAKE_WIFI_IP : FAKE_WIRED_IP, device->receiver[link][kind]);
+                used += (size_t)snprintf(
+                    body + used, size - used,
+                    "%s\n    { \"stream\" : \"%s\", \"interface\" : \"%s\", \"source_ip\" : \"%s\","
+                    " \"ip\" : \"%s\", \"stops_in_ms\" : 0, \"encoding\" : \"%s\" }",
+                    separator,
+                    kind == FAKE_AUDIO   ? "audio"
+                    : kind == FAKE_DEBUG ? "debug"
+                                         : "video",
+                    link ? "wifi" : "ethernet", link ? FAKE_WIFI_IP : device->wired_ip, device->receiver[link][kind],
+                    device->encoding[0]  ? device->encoding
+                    : kind == FAKE_AUDIO ? (link ? "rice" : "pcm")
+                    : kind == FAKE_DEBUG ? "debug"
+                                         : (link ? "context" : "raw"));
                 separator = ",";
             }
         }
@@ -100,6 +109,9 @@ static int fake_wifi_handle(fake_wifi_device_t *device, const char *method, char
         fake_url_decode(destination + 3, decoded, sizeof(decoded));
         decoded[strcspn(decoded, "&")] = '\0';
         snprintf(device->receiver[link][kind], sizeof(device->receiver[link][kind]), "%.63s", decoded);
+        if (link == FAKE_ETHERNET && kind == FAKE_VIDEO) {
+            device->receiver[FAKE_ETHERNET][FAKE_DEBUG][0] = '\0';
+        }
         if (link == FAKE_ETHERNET && kind == FAKE_VIDEO && device->on_wired_video) {
             device->on_wired_video(device->opaque);
         }
@@ -151,6 +163,7 @@ static bool fake_wifi_start(fake_wifi_device_t *device)
 {
     memset(device, 0, sizeof(*device));
     device->has_wifi_api = true;
+    snprintf(device->wired_ip, sizeof(device->wired_ip), "%s", FAKE_WIRED_IP);
     device->wired_status = 200;
     device->wifi_status = 200;
     device->http = fake_listen(&device->port);

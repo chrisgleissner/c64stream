@@ -123,16 +123,10 @@ static inline bool c64_handover_should_drop(struct c64_source *context, bool fro
  * Ethernet and Wi-Fi at once, and only one of the two streams may reach the
  * pipeline. Packets of the previous device during a switch handover pass.
  */
-static inline bool c64_packet_on_active_link(struct c64_source *context, bool wifi, bool from_handover)
+static inline bool c64_packet_on_active_link(const struct c64_source *context, bool wifi, bool from_handover)
 {
     const long active = os_atomic_load_long(&context->active_link);
-    if (from_handover || active == C64_LINK_NONE || wifi == (active == C64_LINK_WIFI)) {
-        return true;
-    }
-    if (!wifi) {
-        os_atomic_inc_long(&context->wired_probe_packets); // the retry worker waits for these
-    }
-    return false;
+    return from_handover || active == C64_LINK_NONE || wifi == (active == C64_LINK_WIFI);
 }
 
 /** Whether the source plays the Wi-Fi stream. A receive-only source has no link

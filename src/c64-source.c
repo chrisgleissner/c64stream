@@ -468,7 +468,8 @@ static bool c64_sender_is_heard(struct c64_source *context, uint32_t sender)
  * the source to receive from the address, not to send requests to it. */
 static bool c64_sender_stops_with_device(struct c64_source *context, const char *configured_ip, uint32_t sender)
 {
-    if (!context->streaming || !c64_sender_is_heard(context, sender) ||
+    // A device with the stream list names the sender there.
+    if (!context->streaming || context->has_stream_list || !c64_sender_is_heard(context, sender) ||
         !c64_stream_control_stop_all_to(context, configured_ip, context->control_port)) {
         return false;
     }
@@ -1067,6 +1068,39 @@ void c64_refresh_obs_ip(struct c64_source *context)
     C64_LOG_INFO(NETWORK_LOG_PREFIX " Using numeric OBS IP address for Ultimate stream destination: %s", detected_ip);
 }
 
+/* The ports of the last Wi-Fi streams of all sources. The user can make one of them
+ * a port for Ethernet, whose packets have no mark. Late packets of the Wi-Fi
+ * stream must not be read as those. */
+#define C64_PORT_REST_NS (5ULL * 1000000000ULL)
+static pthread_mutex_t g_wifi_ports_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    uint32_t port;
+    uint64_t closed_ns;
+} g_wifi_ports[32];
+static unsigned g_next_wifi_port;
+
+static void c64_ports_note_wifi(uint32_t port)
+{
+    pthread_mutex_lock(&g_wifi_ports_mutex);
+    g_wifi_ports[g_next_wifi_port].port = port;
+    g_wifi_ports[g_next_wifi_port].closed_ns = os_gettime_ns();
+    g_next_wifi_port = (g_next_wifi_port + 1) % 32;
+    pthread_mutex_unlock(&g_wifi_ports_mutex);
+}
+
+static uint64_t c64_ports_quiet_until(uint32_t port)
+{
+    uint64_t until = 0;
+    pthread_mutex_lock(&g_wifi_ports_mutex);
+    for (int i = 0; i < 32; i++) {
+        if (g_wifi_ports[i].port == port && g_wifi_ports[i].closed_ns + C64_PORT_REST_NS > until) {
+            until = g_wifi_ports[i].closed_ns + C64_PORT_REST_NS;
+        }
+    }
+    pthread_mutex_unlock(&g_wifi_ports_mutex);
+    return until;
+}
+
 // Helper function to safely close and reset sockets
 static void close_and_reset_sockets(struct c64_source *context)
 {
@@ -1088,6 +1122,46 @@ static void close_and_reset_sockets(struct c64_source *context)
         context->audio_socket = INVALID_SOCKET_VALUE;
         C64_LOG_DEBUG("Audio socket closed and reset to INVALID_SOCKET_VALUE");
     }
+    for (int i = 0; i < 2; i++) {
+        if (context->socket_ports[i] && context->socket_link == C64_LINK_WIFI) {
+            c64_ports_note_wifi(context->socket_ports[i]);
+        }
+        context->socket_ports[i] = 0;
+    }
+    c64_link_release_ports(context);
+}
+
+// Opens the ports of one link, C64_LINK_NONE for a source that only receives.
+// Takes those that were bound for this start.
+static bool c64_open_sockets(struct c64_source *context, c64_link_t link, uint32_t video_port, uint32_t audio_port)
+{
+    const int step = link == C64_LINK_WIFI ? c64_wifi_port_step(video_port, audio_port) : 0;
+    bool video_port_in_use = false;
+    bool audio_port_in_use = false;
+    const uint32_t ports[2] = {video_port + (uint32_t)step, audio_port + (uint32_t)step};
+    const bool held = context->held_ports[0] == ports[0] && context->held_ports[1] == ports[1];
+    const socket_t bound[2] = {context->held_sockets[0], context->held_sockets[1]};
+    if (held) {
+        context->held_ports[0] = context->held_ports[1] = 0;
+    }
+    close_and_reset_sockets(context);
+    context->video_socket = held ? bound[0] : c64_create_udp_socket(ports[0], &video_port_in_use);
+    context->audio_socket = held ? bound[1] : c64_create_udp_socket(ports[1], &audio_port_in_use);
+    context->socket_link = link;
+    context->sound_from_ns = link == C64_LINK_WIFI ? 0 : c64_ports_quiet_until(ports[1]);
+    context->socket_ports[0] = ports[0];
+    context->socket_ports[1] = ports[1];
+    const bool ethernet_is_left = link == C64_LINK_WIFI && context->stream_link.connection == C64_CONNECTION_AUTOMATIC;
+    os_atomic_set_bool(&context->udp_port_conflict, (video_port_in_use || audio_port_in_use) && !ethernet_is_left);
+    if (context->video_socket == INVALID_SOCKET_VALUE || context->audio_socket == INVALID_SOCKET_VALUE) {
+        C64_LOG_ERROR("Failed to create UDP sockets for streaming");
+        close_and_reset_sockets(context);
+        if (ethernet_is_left) {
+            c64_stream_link_wifi_refused(&context->stream_link, C64_LINK_STATUS_WIFI_FAILED, os_gettime_ns());
+        }
+        return false;
+    }
+    return true;
 }
 
 void *c64_create(obs_data_t *settings, obs_source_t *source)
@@ -2189,9 +2263,11 @@ void c64_update(void *data, obs_data_t *settings)
         // The other addresses belong to the previous device.
         context->link_host[0] = '\0';
         context->device_identity[0] = '\0';
-        context->wifi_take_over_from[0] = '\0';
+        context->take_over_from[0] = '\0';
         os_atomic_set_long(&context->link_device_changed, 1);
         context->wifi_sender_ip = 0;
+        context->handover_sound_senders = context->sound_senders;
+        context->sound_senders.rule = C64_SOUND_SILENT;
     }
     if (new_obs_ip) {
         strncpy(context->obs_ip_address, new_obs_ip, sizeof(context->obs_ip_address) - 1);
@@ -2270,6 +2346,7 @@ void c64_update(void *data, obs_data_t *settings)
         // Update network buffer delay (this adjusts UDP packet buffering only)
         if (context->network_buffer) {
             c64_network_buffer_set_delay(context->network_buffer, new_buffer_delay_ms, new_buffer_delay_ms);
+            os_atomic_inc_long(&context->sound_not_played); // it may drop packets
 
             // Force render texture refresh to prevent display freeze after buffer changes
             // Buffer delay changes can cause frame buffer desynchronization
@@ -2517,7 +2594,7 @@ static bool c64_start_streaming_inner(struct c64_source *context)
     const bool device_switch = context->start_is_device_switch;
     context->start_is_device_switch = false;
     if (strcmp(ip_address, "0.0.0.0") != 0 && !device_switch &&
-        c64_stream_link_next(&context->stream_link) == C64_LINK_ETHERNET) {
+        c64_stream_link_next(&context->stream_link) == C64_LINK_ETHERNET && c64_link_may_clean_up(context)) {
         C64_LOG_DEBUG("Sending proactive disconnect for all streams before starting");
         c64_stream_control_stop_all_to(context, ip_address, control_port);
         // Brief delay to ensure stop commands are processed before start commands
@@ -2583,19 +2660,12 @@ static bool c64_start_streaming_inner(struct c64_source *context)
         os_atomic_set_bool(&context->audio_thread_active, false);
     }
 
-    // Now safe to close existing sockets after threads have stopped
-    close_and_reset_sockets(context);
-
-    // Create fresh UDP sockets (required for reconnection after C64 restart)
-    bool video_port_in_use = false;
-    bool audio_port_in_use = false;
-    context->video_socket = c64_create_udp_socket(video_port, &video_port_in_use);
-    context->audio_socket = c64_create_udp_socket(audio_port, &audio_port_in_use);
-    os_atomic_set_bool(&context->udp_port_conflict, video_port_in_use || audio_port_in_use);
-
-    if (context->video_socket == INVALID_SOCKET_VALUE || context->audio_socket == INVALID_SOCKET_VALUE) {
-        C64_LOG_ERROR("Failed to create UDP sockets for streaming");
-        close_and_reset_sockets(context);
+    // Now safe to replace the sockets after threads have stopped. Fresh ones
+    // are required for reconnection after C64 restart.
+    const c64_link_t link = strcmp(ip_address, "0.0.0.0") == 0 ? C64_LINK_NONE
+                            : video_started                    ? (c64_link_t)os_atomic_load_long(&context->active_link)
+                                                               : c64_stream_link_next(&context->stream_link);
+    if (!c64_open_sockets(context, link, video_port, audio_port)) {
         return false;
     }
 
@@ -2652,6 +2722,11 @@ static bool c64_start_streaming_inner(struct c64_source *context)
         c64_abort_stream_start(context);
         return false;
     }
+    if (link != C64_LINK_NONE && link != (c64_link_t)os_atomic_load_long(&context->active_link) &&
+        !c64_open_sockets(context, (c64_link_t)os_atomic_load_long(&context->active_link), video_port, audio_port)) {
+        c64_abort_stream_start(context); // the start took the other link
+        return false;
+    }
     if (context->no_video_since_ns == 0) {
         context->no_video_since_ns = context->last_start_command_time_ns;
     }
@@ -2663,6 +2738,11 @@ static bool c64_start_streaming_inner(struct c64_source *context)
     // Reset Stage-1 UDP network FIFOs for a clean start/reconnect.
     c64_network_fifo_reset(&context->video_fifo);
     c64_network_fifo_reset(&context->audio_fifo);
+    if (context->network_buffer) {
+        c64_network_buffer_flush(context->network_buffer);
+    }
+    os_atomic_set_bool(&context->sound_sender_unknown, false);
+    os_atomic_set_bool(&context->sound_format_unknown, false);
     // A packet tagged for the palette cut-over may have been discarded with
     // the queue: let the next one from the selected device carry it.
     os_atomic_set_bool(&context->palette_cutover_marked, false);
@@ -2879,6 +2959,8 @@ static void c64_keep_current_device(struct c64_source *context)
             snprintf(context->wifi_video_dest, sizeof(context->wifi_video_dest), "%s", entry->wifi_video_dest);
             snprintf(context->wifi_audio_dest, sizeof(context->wifi_audio_dest), "%s", entry->wifi_audio_dest);
         }
+        snprintf(context->wired_video_dest, sizeof(context->wired_video_dest), "%s", entry->wired_video_dest);
+        snprintf(context->wired_audio_dest, sizeof(context->wired_audio_dest), "%s", entry->wired_audio_dest);
         context->ethernet_started = context->ethernet_started || !entry->wifi_only;
         struct in_addr address;
         const bool numeric = inet_pton(AF_INET, entry->host, &address) == 1;
@@ -2907,13 +2989,12 @@ bool c64_take_pending_device_transition(struct c64_source *context)
     c64_stop_queue_add(&context->pending_stops, old_host, context->device_transition_control_port,
                        context->device_transition_password, context->device_transition_rest_demoted_until_ns,
                        context->device_transition_identity, dropped, sizeof(dropped));
+    c64_stop_queue_set_wired(&context->pending_stops, old_host, context->device_transition_control_port,
+                             context->wired_video_dest, context->wired_audio_dest, context->has_stream_list);
     if (context->wifi_started) {
-        // A wired stream that was only tried beside Wi-Fi may belong to another
-        // receiver by now; the stream list tells it.
-        const bool wifi_only = !context->ethernet_started ||
-                               os_atomic_load_long(&context->active_link) == C64_LINK_WIFI;
         c64_stop_queue_set_wifi(&context->pending_stops, old_host, context->device_transition_control_port,
-                                context->wifi_host, context->wifi_video_dest, context->wifi_audio_dest, wifi_only);
+                                context->wifi_host, context->wifi_video_dest, context->wifi_audio_dest,
+                                !context->ethernet_started);
         context->wifi_started = false;
     }
     context->ethernet_started = false;
@@ -2983,8 +3064,9 @@ static bool c64_stop_previous_wifi(c64_stop_entry_t *entry)
         c64_rest_client_t *client = c64_rest_client_create(base_url, entry->password);
         C64_LOG_INFO("Device switch: stopping the Wi-Fi stream of %s", entry->wifi_host);
         c64_rest_client_set_timeout_cap(client, C64_LINK_CLOSING_TIMEOUT_MS);
-        stopped = client && c64_link_stop_own_streams(client, true, entry->wifi_only, entry->wifi_video_dest,
-                                                      entry->wifi_audio_dest, NULL);
+        const struct c64_link_dests on_wifi = {entry->wifi_video_dest, entry->wifi_audio_dest};
+        const struct c64_link_dests on_wire = {entry->wired_video_dest, entry->wired_audio_dest};
+        stopped = client && c64_link_stop_own_streams(client, &on_wifi, entry->wifi_only ? &on_wire : NULL, NULL, NULL);
         c64_rest_client_destroy(client);
     }
     if (stopped) {
@@ -3039,7 +3121,7 @@ void c64_process_previous_device_stops(struct c64_source *context)
         }
         const c64_stream_transport_t transport = (c64_stream_transport_t)context->stream_control_transport;
         c64_rest_client_t *client = NULL;
-        if (transport != C64_STREAM_TRANSPORT_LEGACY) {
+        if (transport != C64_STREAM_TRANSPORT_LEGACY || context->pending_stops.entries[index].has_stream_list) {
             char base_url[96];
             snprintf(base_url, sizeof(base_url), "http://%s", host);
             client = c64_rest_client_create(base_url, context->pending_stops.entries[index].password);
@@ -3054,12 +3136,23 @@ void c64_process_previous_device_stops(struct c64_source *context)
         bool video_stopped = false;
         bool audio_stopped = false;
         const bool interrupted = os_atomic_load_long(&context->retry_requested) != 0;
-        if (!interrupted) {
+        // Another client may use the device. With the stream list only what goes
+        // to this source is stopped.
+        bool all = !interrupted;
+        if (client && !interrupted) {
+            const c64_stop_entry_t *entry = &context->pending_stops.entries[index];
+            const struct c64_link_dests on_wire = {entry->wired_video_dest, entry->wired_audio_dest};
+            long status = 0;
+            const bool stopped = c64_link_stop_own_streams(client, NULL, &on_wire, NULL, &status);
+            all = status != 200 && !entry->has_stream_list;
+            video_stopped = audio_stopped = !all && stopped;
+        }
+        if (all) {
             video_stopped = c64_stop_previous_stream(client, transport, host,
                                                      context->pending_stops.entries[index].control_port,
                                                      context->pending_stops.entries[index].rest_demoted_until_ns, 0);
         }
-        if (!interrupted && !os_atomic_load_long(&context->retry_requested)) {
+        if (all && !os_atomic_load_long(&context->retry_requested)) {
             audio_stopped = c64_stop_previous_stream(client, transport, host,
                                                      context->pending_stops.entries[index].control_port,
                                                      context->pending_stops.entries[index].rest_demoted_until_ns, 1);

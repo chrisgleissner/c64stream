@@ -985,7 +985,11 @@ static void c64_video_take_wifi_packet(struct c64_source *context, struct c64_wi
         return;
     }
     if (os_atomic_load_long(&context->active_link) == C64_LINK_NONE) {
-        context->wifi_sender_ip = sender->sin_addr.s_addr; // receive-only source: tells its sound packets apart
+        // A receive-only source: the mark of the picture tells what the sound of this sender is.
+        context->wifi_sender_ip = sender->sin_addr.s_addr;
+        if (os_atomic_load_long(&context->sound_senders.rule) == C64_SOUND_UNPROVEN) {
+            context->sound_senders.wifi_ip = sender->sin_addr.s_addr;
+        }
     }
     c64_video_note_received(context, received, packet_time);
     os_atomic_set_long(&context->wifi_video_packets_lost, os_atomic_load_long(&context->wifi_video_packets_lost) +
@@ -1780,6 +1784,7 @@ static bool c64_stage2_drain_audio_fifo(struct c64_source *context, uint32_t max
 
         bool flush = false;
         if (c64_handover_should_drop(context, from_handover, &flush)) {
+            os_atomic_inc_long(&context->sound_not_played);
             continue;
         }
         if (flush) {
@@ -1790,7 +1795,9 @@ static bool c64_stage2_drain_audio_fifo(struct c64_source *context, uint32_t max
         c64_process_audio_statistics_batch(context, packet_time);
 
         if (context->network_buffer) {
-            c64_network_buffer_push_audio(context->network_buffer, packet, received, packet_time);
+            if (!c64_network_buffer_push_audio(context->network_buffer, packet, received, packet_time)) {
+                os_atomic_inc_long(&context->sound_not_played);
+            }
         } else {
             c64_process_audio_packet(context, packet, received, packet_time);
         }

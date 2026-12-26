@@ -1004,10 +1004,12 @@ bool c64_rest_parse_streams(const char *json, c64_rest_stream_t *streams, size_t
         json_object_value(p, close, "stream", kind, sizeof(kind));
         json_object_value(p, close, "interface", interface, sizeof(interface));
         json_object_value(p, close, "source_ip", stream.source_ip, sizeof(stream.source_ip));
+        json_object_value(p, close, "encoding", stream.encoding, sizeof(stream.encoding));
         json_object_value(p, close, "ip", stream.receiver, sizeof(stream.receiver));
         stream.audio = !strcmp(kind, "audio");
+        stream.debug = !strcmp(kind, "debug");
         stream.wifi = !strcmp(interface, "wifi");
-        if ((stream.audio || !strcmp(kind, "video")) && *count < max_streams) {
+        if ((stream.audio || stream.debug || !strcmp(kind, "video")) && *count < max_streams) {
             streams[(*count)++] = stream;
         }
         p = close;

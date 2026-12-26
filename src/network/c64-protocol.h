@@ -28,18 +28,33 @@ See <https://www.gnu.org/licenses/> for details.
 /*
  * C64STR-016: give each source instance a distinct default UDP port pair so two
  * sources added with defaults do not both bind 21000/21001 (which starves one
- * of video/audio). pair_index is a 0-based per-instance counter; instance N
- * gets video=21000+2N, audio=video+1, so pairs never overlap.
+ * of video/audio). pair_index is a 0-based per-instance counter. Five instances
+ * share each block of 20 ports: 21000 to 21009 for Ethernet, and the ports 10
+ * above for Wi-Fi (c64_wifi_port_step), so pairs never overlap.
  */
 static inline void c64_default_ports_for_pair(long pair_index, uint32_t *video_port, uint32_t *audio_port)
 {
-    const uint32_t video = C64_DEFAULT_VIDEO_PORT + (uint32_t)(pair_index * 2);
+    const uint32_t video = C64_DEFAULT_VIDEO_PORT + (uint32_t)(pair_index / 5 * 20 + pair_index % 5 * 2);
     if (video_port) {
         *video_port = video;
     }
     if (audio_port) {
         *audio_port = video + 1;
     }
+}
+
+/*
+ * The Wi-Fi streams go to ports of their own, this far from those for Ethernet.
+ * Sound over Ethernet has no mark, both interfaces of a device can have the same
+ * address, and packets of the link before still arrive after a change: so the
+ * port that a packet came to tells its format.
+ */
+static inline int c64_wifi_port_step(uint32_t video_port, uint32_t audio_port)
+{
+    const uint32_t low = video_port < audio_port ? video_port : audio_port;
+    const uint32_t high = video_port < audio_port ? audio_port : video_port;
+    const int step = high - low == 10 ? 20 : 10; // never the other port for Ethernet
+    return high + (uint32_t)step <= 65535 ? step : -step;
 }
 
 // Video format constants

@@ -63,14 +63,14 @@ void c64_retry_run(struct c64_source *context)
     const bool have_dest = c64_build_stream_dest(video_dest, sizeof(video_dest), obs_ip_address, video_port) &&
                            c64_build_stream_dest(audio_dest, sizeof(audio_dest), obs_ip_address, audio_port);
     bool switching_link = have_dest && c64_link_update(context, ip_address, video_dest, audio_dest);
-    if (!switching_device && c64_link_probe_ethernet(context)) {
+    if (!switching_device && have_dest && c64_link_probe_ethernet(context, video_dest, audio_dest)) {
         switching_link = true;
     }
     if (!switching_device && !switching_link) {
         if (have_dest) {
             c64_link_retry_sound(context, ip_address, control_port, audio_dest);
         }
-        if (probe_only && c64_link_stream_is_healthy(context, video_dest)) {
+        if (probe_only && c64_link_stream_is_healthy(context, video_dest, audio_dest)) {
             c64_link_stop_unused(context);
             return;
         }
@@ -118,8 +118,9 @@ void c64_retry_run(struct c64_source *context)
             const long link = os_atomic_load_long(&context->active_link);
             tcp_success = have_dest &&
                           c64_link_start_video(context, ip_address, control_port, video_dest, audio_dest) &&
-                          (c64_link_wifi_sound_arrives(context) ||
-                           c64_link_start_audio(context, ip_address, control_port, audio_dest));
+                          (c64_link_wifi_sound_arrives(context)
+                               ? c64_link_confirm(context, audio_dest)
+                               : c64_link_start_audio(context, ip_address, control_port, audio_dest));
             if (os_atomic_load_long(&context->active_link) != link) {
                 // The device refused this link and took the other one: the
                 // receivers start again for its stream.

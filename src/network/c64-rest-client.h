@@ -12,6 +12,8 @@ See <https://www.gnu.org/licenses/> for details.
 #include <stddef.h>
 #include <stdint.h>
 
+#include "c64-rest-stream.h"
+
 /**
  * REST API client for Ultimate 64 control
  * Implements the Ultimate 64 REST API specification
@@ -109,14 +111,6 @@ typedef struct {
     const char *channel_mode; /* "auto", "stereo" or "mono" */
     int sample_rate;          /* 48000 or 24000 */
 } c64_rest_wifi_options_t;
-
-/* One running video or audio stream, as GET /v1/streams lists it. */
-typedef struct {
-    bool audio;
-    bool wifi;
-    char receiver[64];  /* "address:port" the stream goes to */
-    char source_ip[64]; /* address of the device the stream comes from */
-} c64_rest_stream_t;
 
 /* The calls below log a failure for debugging only: their callers expect it
  * and tell the user what it means. */

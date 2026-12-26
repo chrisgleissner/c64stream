@@ -20,9 +20,7 @@ bool c64_stream_control_should_fallback(c64_rest_outcome_t outcome)
 // later starts to the legacy protocol, which cannot tell the reason.
 static bool c64_stream_destination_unknown(struct c64_source *context, long status)
 {
-    c64_rest_stream_t streams[4];
-    size_t count = 0;
-    return status == 404 && c64_rest_stream_list(context->rest_client, streams, 4, &count, NULL, NULL);
+    return status == 404 && context->has_stream_list;
 }
 
 void c64_stream_control_expect_palette(struct c64_source *context)
