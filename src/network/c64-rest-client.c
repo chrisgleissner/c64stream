@@ -28,6 +28,13 @@ See <https://www.gnu.org/licenses/> for details.
 // Stopping a Wi-Fi picture stream sends the stored pictures first, which can
 // take up to a second.
 #define C64_REST_WIFI_STOP_TIMEOUT_MS 3000L
+// The list has to tell a refused connection from no answer. Windows tries a
+// refused connection again for about two seconds before it reports it.
+#ifdef _WIN32
+#define C64_REST_STREAM_LIST_TIMEOUT_MS 3000L
+#else
+#define C64_REST_STREAM_LIST_TIMEOUT_MS C64_REST_STREAM_CONTROL_TIMEOUT_MS
+#endif
 #define C64_REST_MAX_RESPONSE_BYTES (1024U * 1024U)
 
 struct c64_rest_client {
@@ -1040,7 +1047,7 @@ bool c64_rest_stream_list(c64_rest_client_t *client, c64_rest_stream_t *streams,
     *count = 0;
     response_buffer_t response = {0};
     bool refused = false;
-    bool ok = c64_rest_quiet_request(client, "GET", "/v1/streams", NULL, C64_REST_STREAM_CONTROL_TIMEOUT_MS, &response,
+    bool ok = c64_rest_quiet_request(client, "GET", "/v1/streams", NULL, C64_REST_STREAM_LIST_TIMEOUT_MS, &response,
                                      outcome, status, &refused);
     if (refused && status) {
         *status = C64_REST_REFUSED;
