@@ -276,6 +276,74 @@ static void gap_at_the_start_has_no_click(void)
     assert(g_pairs == 384 && g_audio.blocks_lost == 0);
 }
 
+// A tone with a level of its own for each block and side.
+static void feed_level(unsigned block, int left, int right)
+{
+    uint8_t packet[1500];
+    int16_t pairs[768];
+    unsigned next;
+    for (unsigned i = 0; i < 384; i++) {
+        const double wave = sin((double)(block * 384 + i) * 0.0785);
+        pairs[2 * i] = (int16_t)lrint(left * wave);
+        pairs[2 * i + 1] = (int16_t)lrint(right * wave);
+    }
+    const size_t size = wifi_enc_sound(pairs, 0, (uint16_t)block, false, false, 0, packet, &next);
+    assert(next == 384 && c64_wifi_audio_feed(&g_audio, packet, size) == C64_WIFI_AUDIO_OK);
+}
+
+static void filled_sound_is_not_louder_than_the_last_20_ms(void)
+{
+    for (int side = 0; side < 2; side++) {
+        start();
+        for (unsigned b = 0; b < 10; b++) {
+            feed_level(b, side == 0 ? 20000 : 300, side == 1 ? 20000 : 300);
+        }
+        for (unsigned b = 10; b < 13; b++) { // 24 ms
+            feed_level(b, 300, 300);
+        }
+        const size_t from = g_pairs;
+        feed_level(16, 300, 300);
+        for (size_t i = from; i < g_pairs; i++) {
+            assert(abs(g_out[2 * i]) <= 300 && abs(g_out[2 * i + 1]) <= 300);
+        }
+    }
+}
+
+static void sound_that_was_not_played_fills_no_gap(void)
+{
+    start();
+    for (unsigned b = 0; b < 10; b++) {
+        feed_level(b, 20000, 20000);
+    }
+    c64_wifi_audio_forget(&g_audio);
+    const size_t from = g_pairs;
+    feed_level(14, 300, 300);
+    for (size_t i = from; i < g_pairs; i++) {
+        assert(abs(g_out[2 * i]) <= 300);
+    }
+    assert(g_pairs == from + 5 * 384);
+}
+
+static void only_stereo_at_48_khz_is_divided(void)
+{
+    uint8_t packet[1500];
+    int16_t pairs[768] = {0};
+    struct c64_wifi_audio_block block;
+    unsigned next;
+    for (int format = 0; format < 4; format++) {
+        const bool mono = format & 1, half_rate = format & 2;
+        const unsigned whole = half_rate ? 192 : 384;
+        // From pair 100 to the end of the block, and from the start to its middle.
+        size_t size = wifi_enc_sound(pairs, 100, 0, mono, half_rate, 0, packet, &next);
+        assert(next == whole && packet[3] == 50);
+        assert(c64_wifi_audio_decode(packet, size, &block) == (format == 0));
+        packet[3] = 40; // it does not reach the end now, or goes beyond it
+        assert(!c64_wifi_audio_decode(packet, size, &block));
+        packet[3] = 60;
+        assert(!c64_wifi_audio_decode(packet, size, &block));
+    }
+}
+
 static int16_t g_noise[768];
 
 static size_t noise_packet(unsigned block, unsigned part, uint8_t *packet)
@@ -517,64 +585,6 @@ static void malformed_packets_are_refused(void)
     }
 }
 
-// Both streams can arrive during a change of the link, and a packed packet can
-// have the length of an Ethernet packet.
-static void packets_are_told_apart_by_their_content(void)
-{
-    enum { ETHERNET = 1, WIFI = 2 };
-    uint8_t packet[1500];
-    int16_t pairs[768];
-    uint32_t packed_sender = 0;
-    unsigned next;
-    unsigned packed = 0;
-    srand(3);
-    for (int i = 0; i < 20000; i++) {
-        const int level = 8 + rand() % 60;
-        for (int n = 0; n < 768; n++) {
-            pairs[n] = (int16_t)(rand() % (2 * level + 1) - level);
-        }
-        const size_t size = wifi_enc_sound(pairs, 0, (uint16_t)i, false, false, 0, packet, &next);
-        if (size == 770) {
-            packed_sender = 0; // alone, only its content tells
-            assert(c64_wifi_audio_kind(packet, size, ETHERNET, &packed_sender) == C64_WIFI_AUDIO_UNCLEAR);
-            packed_sender = WIFI;
-            assert(c64_wifi_audio_kind(packet, size, WIFI, &packed_sender) == C64_WIFI_AUDIO_PACKED);
-            packed++;
-        }
-    }
-    assert(packed > 20);
-
-    // Samples: silence, noise and square waves of every level.
-    packed_sender = WIFI;
-    for (int i = 0; i < 30000; i++) {
-        const int level = 1 << (i % 16);
-        const int period = 20 + rand() % 200;
-        for (int n = 0; n < 384; n++) {
-            const int noise = (rand() * 2 + (rand() & 1)) % (2 * level) - level;
-            const int16_t value = (int16_t)(i % 3 == 0                    ? 0
-                                            : i % 3 == 1                  ? noise
-                                            : n / 2 % period < period / 2 ? level - 1
-                                                                          : -level);
-            packet[2 + 2 * n] = (uint8_t)value;
-            packet[3 + 2 * n] = (uint8_t)((uint16_t)value >> 8);
-        }
-        assert(c64_wifi_audio_kind(packet, 770, ETHERNET, &packed_sender) == C64_WIFI_AUDIO_PLAIN);
-    }
-    assert(packed_sender == WIFI);
-
-    // A format of a later firmware is known by the other lengths of its stream.
-    memset(packet, 0x55, sizeof(packet));
-    assert(c64_wifi_audio_kind(packet, 900, WIFI, &packed_sender) == C64_WIFI_AUDIO_PACKED);
-    assert(c64_wifi_audio_kind(packet, 770, WIFI, &packed_sender) == C64_WIFI_AUDIO_PACKED);
-    assert(c64_wifi_audio_kind(packet, 770, ETHERNET, &packed_sender) == C64_WIFI_AUDIO_PLAIN);
-    assert(c64_wifi_audio_kind(packet, 770, WIFI, &packed_sender) == C64_WIFI_AUDIO_PACKED);
-    // The Ethernet stream from the same address is recognised after a few packets.
-    packet[2] = 0;
-    assert(c64_wifi_audio_kind(packet, 770, WIFI, &packed_sender) == C64_WIFI_AUDIO_PLAIN);
-    packet[2] = 0x55;
-    assert(c64_wifi_audio_kind(packet, 770, WIFI, &packed_sender) == C64_WIFI_AUDIO_PLAIN);
-}
-
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -585,6 +595,9 @@ int main(void)
     RUN_TEST(gaps_at_24_khz);
     RUN_TEST(filled_sound_keeps_the_pitch);
     RUN_TEST(gap_at_the_start_has_no_click);
+    RUN_TEST(filled_sound_is_not_louder_than_the_last_20_ms);
+    RUN_TEST(sound_that_was_not_played_fills_no_gap);
+    RUN_TEST(only_stereo_at_48_khz_is_divided);
     RUN_TEST(divided_block_with_one_half_lost);
     RUN_TEST(mono_and_stereo_change_within_the_stream);
     RUN_TEST(half_rate_sound_keeps_level_and_length);
@@ -593,6 +606,5 @@ int main(void)
     RUN_TEST(block_number_wraps);
     RUN_TEST(unknown_format_plays_silence);
     RUN_TEST(malformed_packets_are_refused);
-    RUN_TEST(packets_are_told_apart_by_their_content);
     return 0;
 }

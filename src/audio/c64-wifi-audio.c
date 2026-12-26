@@ -8,6 +8,7 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-wifi-audio.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FLAG_STRAIGHT_1 0x02
@@ -71,7 +72,9 @@ bool c64_wifi_audio_decode(const uint8_t *data, size_t size, struct c64_wifi_aud
     block->size = block->half_rate ? C64_WIFI_AUDIO_BLOCK_PAIRS / 2 : C64_WIFI_AUDIO_BLOCK_PAIRS;
     block->first = 2U * data[3];
     block->pairs = 0;
-    if (block->first >= block->size) {
+    // Only stereo at 48 kHz is divided.
+    const bool divides = !block->mono && !block->half_rate;
+    if (block->first >= block->size || (block->first && !divides)) {
         return false;
     }
 
@@ -124,28 +127,11 @@ bool c64_wifi_audio_decode(const uint8_t *data, size_t size, struct c64_wifi_aud
             break;
         }
     }
+    if (block->first + block->pairs != block->size && (block->first || !divides)) {
+        return false; // the second packet of a block ends with it
+    }
     // Up to the last byte, whose unused bits are 0.
     return (reader.at + 7) / 8 == size && ((reader.at & 7) == 0 || (data[size - 1] >> (reader.at & 7)) == 0);
-}
-
-enum c64_wifi_audio_kind c64_wifi_audio_kind(const uint8_t *data, size_t size, uint32_t sender, uint32_t *packed_sender)
-{
-    struct c64_wifi_audio_block block;
-    if (size != C64_WIFI_AUDIO_OUT_SIZE) {
-        *packed_sender = sender;
-        return C64_WIFI_AUDIO_PACKED;
-    }
-    if (c64_wifi_audio_decode(data, size, &block)) {
-        return sender == *packed_sender ? C64_WIFI_AUDIO_PACKED : C64_WIFI_AUDIO_UNCLEAR;
-    }
-    if (sender != *packed_sender) {
-        return C64_WIFI_AUDIO_PLAIN;
-    }
-    if (!format_known(data)) {
-        return C64_WIFI_AUDIO_PACKED;
-    }
-    *packed_sender = 0;
-    return C64_WIFI_AUDIO_PLAIN;
 }
 
 void c64_wifi_audio_init(struct c64_wifi_audio *audio, c64_wifi_audio_sink_t sink, void *opaque)
@@ -159,6 +145,11 @@ void c64_wifi_audio_init(struct c64_wifi_audio *audio, c64_wifi_audio_sink_t sin
 void c64_wifi_audio_opened(struct c64_wifi_audio *audio)
 {
     audio->opened = audio->block_set;
+}
+
+void c64_wifi_audio_forget(struct c64_wifi_audio *audio)
+{
+    audio->history_pairs = 0;
 }
 
 static void put_pair(struct c64_wifi_audio *audio, int16_t left, int16_t right)
@@ -286,6 +277,21 @@ static void find_continuation(const struct c64_wifi_audio *audio, unsigned rate,
     next->lag = lag;
     next->fade = rate / 25;
     memcpy(next->period, history + 2 * (have - lag), (size_t)lag * 2 * sizeof(int16_t));
+    // Not louder on either side than its last 20 ms: the sound that is repeated
+    // can reach back to a louder one.
+    for (unsigned c = 0; c < 2; c++) {
+        int peak = 0;
+        int newest = 0;
+        for (unsigned i = 0; i < lag; i++) {
+            peak = abs(next->period[2 * i + c]) > peak ? abs(next->period[2 * i + c]) : peak;
+        }
+        for (unsigned i = have - span; i < have; i++) {
+            newest = abs(history[2 * i + c]) > newest ? abs(history[2 * i + c]) : newest;
+        }
+        for (unsigned i = 0; peak > newest && i < lag; i++) {
+            next->period[2 * i + c] = (int16_t)(next->period[2 * i + c] * newest / peak);
+        }
+    }
 }
 
 // Hands out `missing` pairs of filled sound, then the block, whose start is

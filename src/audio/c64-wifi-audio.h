@@ -101,26 +101,14 @@ void c64_wifi_audio_init(struct c64_wifi_audio *audio, c64_wifi_audio_sink_t sin
  * number is. */
 void c64_wifi_audio_opened(struct c64_wifi_audio *audio);
 
+/* The sound before this was not all played. A gap is not filled from it. */
+void c64_wifi_audio_forget(struct c64_wifi_audio *audio);
+
 enum c64_wifi_audio_result c64_wifi_audio_feed(struct c64_wifi_audio *audio, const uint8_t *data, size_t size);
 
 /* Decodes one packet of sound format 0. Returns false for anything that the
  * format does not allow, without reading past `size`. */
 bool c64_wifi_audio_decode(const uint8_t *data, size_t size, struct c64_wifi_audio_block *block);
-
-enum c64_wifi_audio_kind {
-    C64_WIFI_AUDIO_PLAIN = 0, // the length of an Ethernet packet
-    C64_WIFI_AUDIO_PACKED,    // of the Wi-Fi stream
-    C64_WIFI_AUDIO_UNCLEAR,   // packed by its content, from a sender without any other packed packet
-};
-
-/* Tells which stream a sound packet belongs to. During a change of the link
- * both streams can arrive, whatever the source has asked for, so the packet
- * itself decides: an Ethernet packet always has the same length, and a packed one
- * of that length decodes to exactly its last byte, which samples do not. A sound
- * format that this version does not know shows by the other lengths of its
- * stream: `packed_sender` keeps the address they came from, 0 at the start. */
-enum c64_wifi_audio_kind c64_wifi_audio_kind(const uint8_t *data, size_t size, uint32_t sender,
-                                             uint32_t *packed_sender);
 
 #ifdef __cplusplus
 }
