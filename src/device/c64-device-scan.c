@@ -633,6 +633,9 @@ static void *scan_worker(void *opaque)
             pthread_mutex_unlock(&job->mutex);
             return NULL;
         }
+        if (job->source && obs_source_removed(job->source)) {
+            return NULL; // the scan holds the source, whose streams go on until it is released
+        }
         if (already_matched) {
             continue;
         }

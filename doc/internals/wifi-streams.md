@@ -99,7 +99,8 @@ When a source is closed, the worker sends no further start, and the end of the s
 waits for the request in progress (at most 1.5 s, or 3 s for the stop of a Wi-Fi stream) and then at most 1 s for each
 request: release of the keys, then the list or the two wired stops. After an unanswered list, no stop is sent. A device
 that accepts connections but does not answer therefore delays the end of a source by about 5 seconds at most.
-Previous devices that still wait for their stop add their own requests.
+Previous devices that still wait for their stop add their own requests. A device discovery that runs for the source
+stops probing, so it holds the source for less than 2 seconds.
 
 ## The other address of the device
 
