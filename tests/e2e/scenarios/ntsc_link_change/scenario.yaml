@@ -16,6 +16,7 @@ network_simulation:
       - {at_ms: 10000, ethernet: false}
       - {at_ms: 22000, ethernet: true}
 overrides:
+  c64_host: "127.0.0.1" # an address, so discovery searches the loopback network
   stream_control_transport: 0 # Auto
   record_video: true
   record_audio: true
