@@ -86,9 +86,10 @@ class LinkStreams:
         block_us = 2 * (4001.417 if self.format == "PAL" else 4005.006)
         for path in sorted(directory.glob("*.bin")):
             # A picture or a block leaves when it is complete, its packets close together.
+            # The device sends the first one about 100 ms ahead of the others.
             kind, number, packet = path.stem.split("_")
             events.append({"time_us": (int(number) + 1) * (self.frame_us if kind == "video" else block_us)
-                           + int(packet) * 300, "type": kind, "file": path})
+                           + (100_000 if int(number) else 0) + int(packet) * 300, "type": kind, "file": path})
         return self._finish(events)
 
     def _finish(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -142,20 +142,6 @@ static inline bool c64_source_on_wifi(const struct c64_source *context)
     return active == C64_LINK_WIFI || (active == C64_LINK_NONE && context->wifi_sender_ip != 0);
 }
 
-/**
- * Index of the first frame or sound packet on the shared timeline. The wired
- * streams start together at 0. Over Wi-Fi the first picture can come late
- * behind the sound or the other way round, so the arrival gives the place.
- */
-static inline uint64_t c64_first_index_on_wifi(const struct c64_source *context, uint64_t arrival_ns,
-                                               uint64_t interval_ns)
-{
-    if (!c64_source_on_wifi(context) || interval_ns == 0 || arrival_ns <= context->stream_start_ns) {
-        return 0;
-    }
-    return (arrival_ns - context->stream_start_ns + interval_ns / 2) / interval_ns;
-}
-
 /** Whether a sound packet is one of the Wi-Fi stream: it can be as long as a
  * wired one, so only the sender and the link in use tell. */
 static inline bool c64_audio_packet_is_wifi(const struct c64_source *context, const struct sockaddr_in *from)

@@ -776,21 +776,6 @@ static void only_one_stream_reaches_the_pipeline(void)
     tear_down();
 }
 
-static void first_index_follows_the_arrival_on_wifi_only(void)
-{
-    set_up();
-    g_ctx->stream_start_ns = 1000 * S;
-    g_ctx->active_link = C64_LINK_ETHERNET;
-    assert(c64_first_index_on_wifi(g_ctx, 1001 * S, 20000000) == 0);
-    g_ctx->active_link = C64_LINK_WIFI;
-    assert(c64_first_index_on_wifi(g_ctx, 1001 * S, 20000000) == 50);
-    assert(c64_first_index_on_wifi(g_ctx, 1001 * S + 9000000, 20000000) == 50);
-    assert(c64_first_index_on_wifi(g_ctx, 1001 * S + 11000000, 20000000) == 51);
-    assert(c64_first_index_on_wifi(g_ctx, 999 * S, 20000000) == 0);
-    assert(c64_first_index_on_wifi(g_ctx, 1001 * S, 0) == 0);
-    tear_down();
-}
-
 // --- The list of streams. ---
 
 static void stream_list_is_read(void)
@@ -886,7 +871,6 @@ int main(void)
     RUN_TEST(every_status_has_a_text);
     RUN_TEST(losses_are_shown_until_a_quiet_minute);
     RUN_TEST(only_one_stream_reaches_the_pipeline);
-    RUN_TEST(first_index_follows_the_arrival_on_wifi_only);
     RUN_TEST(stream_list_is_read);
     RUN_TEST(requests_check_their_arguments);
     curl_global_cleanup();

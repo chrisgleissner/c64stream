@@ -23,6 +23,7 @@ See <https://www.gnu.org/licenses/> for details.
 #include "audio/c64-audio-timeline.h"
 #include "c64-network-fifo.h"
 #include "c64-stream-link.h"
+#include "c64-wifi-start.h"
 #include "c64-effect-afterglow.h"
 #include "c64-color.h"
 
@@ -303,6 +304,8 @@ struct c64_source {
     uint16_t last_video_ts_frame_num;
     bool video_ts_frame_num_set;
     uint64_t video_frame_index;
+    struct c64_wifi_start wifi_picture_start; // processor thread; cleared with the timeline
+    struct c64_wifi_start wifi_sound_start;
 
     // Logo texture for no-connection display
     gs_texture_t *logo_texture; // Loaded logo texture for async video output

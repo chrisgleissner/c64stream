@@ -79,6 +79,14 @@ old content.
 A packet does not say whether the C64 runs in PAL or NTSC. A picture of more than 240 lines means PAL until
 the stream starts again.
 
+### Start of a stream
+
+Wi-Fi packets carry no time, and the device sends the first picture and the first block about 100 ms ahead of
+the running stream. `src/network/c64-wifi-start.h` therefore watches each stream for at least 250 ms, until
+half a second after the first packet of either stream. The packet with the shortest delay places the stream on
+the shared timeline, and the number of each later packet gives its time. The watched packets are not played or
+recorded, so picture and sound of a recording begin together.
+
 ### Lost sound
 
 Blocks are sorted by the rules under [Lost sound](../c64/c64u-stream-spec.md#lost-sound). A gap is filled by
@@ -98,6 +106,7 @@ lines that start with `CONNECTION:`, each written once per change.
 
 - `tests/network/test_c64_wifi_video.c`, `test_c64_wifi_audio.c`: decoders with the vectors of the format
   document and with cut, damaged, repeated and restarted streams; the length and the edges of filled gaps.
+- `tests/network/test_c64_wifi_start.c`: picture and sound meet whatever the delay of the first packets is.
 - `tests/network/test_c64_stream_link.c`: every change of the choice, on a simulated clock.
 - `tests/network/test_c64_link_control.c`: the requests against a fake device: refusals, old firmware,
   another receiver, take-over, trying Ethernet, no flood of requests.

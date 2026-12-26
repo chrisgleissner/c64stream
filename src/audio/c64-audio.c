@@ -420,6 +420,12 @@ void c64_process_audio_packet(struct c64_source *context, const uint8_t *audio_d
     const uint64_t now_ns = os_gettime_ns();
     const uint64_t now_slot =
         now_ns > context->stream_start_ns ? (now_ns - context->stream_start_ns) / context->audio_interval_ns : 0;
+    uint64_t first_index = 0;
+    if (context->audio_packet_count == 0 && c64_source_on_wifi(context) &&
+        !c64_wifi_start_index(&context->wifi_sound_start, packet_seq, 2, timestamp_ns, context->audio_interval_ns,
+                              context->stream_start_ns, &first_index)) {
+        return;
+    }
     uint64_t packet_index = 0;
     uint32_t conceal_gap = 0;
     const enum c64_audio_seq_action action =
@@ -430,7 +436,7 @@ void c64_process_audio_packet(struct c64_source *context, const uint8_t *audio_d
     }
 
     if (context->audio_packet_count == 0) {
-        packet_index += c64_first_index_on_wifi(context, timestamp_ns, context->audio_interval_ns);
+        packet_index += first_index;
         context->audio_timeline.packet_index = packet_index;
     }
 

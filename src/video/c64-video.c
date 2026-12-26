@@ -1301,9 +1301,15 @@ static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16
 
     // Initialize on first submitted frame.
     if (!context->video_ts_frame_num_set) {
+        uint64_t first_index = 0;
+        if (c64_source_on_wifi(context) &&
+            !c64_wifi_start_index(&context->wifi_picture_start, frame_num, 1, arrival_ns, context->frame_interval_ns,
+                                  context->stream_start_ns, &first_index)) {
+            return 0;
+        }
         context->last_video_ts_frame_num = frame_num;
         context->video_ts_frame_num_set = true;
-        context->video_frame_index = c64_first_index_on_wifi(context, arrival_ns, context->frame_interval_ns);
+        context->video_frame_index = first_index;
     } else {
         // Map observed 16-bit frame numbers to a monotonic frame_index.
         // Rules:

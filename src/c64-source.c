@@ -2676,6 +2676,8 @@ static bool c64_start_streaming_inner(struct c64_source *context)
         context->last_video_ts_frame_num = 0;
         context->video_ts_frame_num_set = false;
         context->video_frame_index = 0;
+        context->wifi_picture_start.set = false;
+        context->wifi_sound_start.set = false;
 
         context->last_video_ts_ns = 0;
         context->last_audio_ts_ns = 0;
@@ -3431,6 +3433,8 @@ void c64_try_init_stream_start_ns(struct c64_source *context, uint64_t packet_ti
         context->last_video_ts_frame_num = 0;
         context->video_ts_frame_num_set = false;
         context->video_frame_index = 0;
+        context->wifi_picture_start.set = false;
+        context->wifi_sound_start.set = false;
 
         context->last_video_ts_ns = 0;
         context->last_audio_ts_ns = 0;

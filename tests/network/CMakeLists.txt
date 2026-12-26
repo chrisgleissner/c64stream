@@ -414,6 +414,10 @@ add_executable(test_c64_stream_link test_c64_stream_link.c ${CMAKE_SOURCE_DIR}/s
 target_include_directories(test_c64_stream_link PRIVATE ${CMAKE_SOURCE_DIR}/src/network)
 add_test(NAME c64_stream_link COMMAND test_c64_stream_link)
 
+add_executable(test_c64_wifi_start test_c64_wifi_start.c)
+target_include_directories(test_c64_wifi_start PRIVATE ${CMAKE_SOURCE_DIR}/src/network)
+add_test(NAME c64_wifi_start COMMAND test_c64_wifi_start)
+
 # Link control and the real REST client against an in-process fake device
 # (fake_wifi_device.h).
 add_executable(
