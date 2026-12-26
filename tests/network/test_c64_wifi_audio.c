@@ -159,13 +159,20 @@ static void shared_vectors_decode_exactly(void)
         }
         // A packet that is shorter or longer than its sound is refused.
         assert(!c64_wifi_audio_decode(packet, size - 1, &block));
+        if (strcmp(name, "reserved") == 0) {
+            // It would have the 770 bytes of an Ethernet packet, so it has one more byte of 0.
+            assert(size == 771 && packet[770] == 0);
+            packet[770] = 1;
+            assert(!c64_wifi_audio_decode(packet, size, &block));
+            packet[770] = 0;
+        }
         if (size < 1440) {
             packet[size] = 0;
             assert(!c64_wifi_audio_decode(packet, size + 1, &block));
         }
     }
     fclose(file);
-    assert(sounds == 6);
+    assert(sounds == 7);
 }
 
 static void sound_without_loss_is_unchanged(void)

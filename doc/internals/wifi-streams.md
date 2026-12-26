@@ -163,8 +163,8 @@ until the sender is known to be the device. Two decisions are separate:
 ## Which packets are played
 
 The packets of the wired sound have no mark, and data of the Wi-Fi sound played as samples is noise at full volume.
-The content cannot decide: a damaged Wi-Fi packet of 770 bytes can pass as samples, and some wired tones decode as
-Wi-Fi sound. These rules apply instead:
+A Wi-Fi packet never has the 770 bytes of a wired one: a packet that would is sent with one more byte of 0. These rules
+apply, so that a cut or late packet is not played either:
 
 - **Port.** Each link has its own ports. Ethernet uses the configured ones, and Wi-Fi those 10 above
   (`c64_wifi_port_step`; 20 above when the configured ports are 10 apart, below them at the end of the range). At a
@@ -176,8 +176,8 @@ Wi-Fi sound. These rules apply instead:
   silent.
 - **Format.** `encoding` of that entry has to be `pcm` or `rice` for the sound and `raw` or `context` for the picture.
   Otherwise nothing is played, and the status says so.
-- **Length and content** can only refuse a packet. Wired sound has exactly 770 bytes. A Wi-Fi packet has to decode to its last
-  byte, with all samples within 16 bits.
+- **Length and content** can only refuse a packet. Wired sound has exactly 770 bytes. A Wi-Fi packet has another length and
+  has to decode to its last byte, with all samples within 16 bits.
 
 Three cases have no entry in the list:
 

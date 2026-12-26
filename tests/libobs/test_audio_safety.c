@@ -169,13 +169,14 @@ static void send_block(int who, bool mono, bool half_rate)
     send_from(who, packet, tone_block(packet, mono, half_rate));
 }
 
-// A block that has the length of an Ethernet packet: noise as quiet as the tone.
-static void send_block_of_770(int who)
+// Noise as quiet as the tone in a block that would have the length of an Ethernet packet, and so has one more byte.
+// `cut` leaves that byte out.
+static void send_block_of_771(int who, bool cut)
 {
     uint8_t packet[1500];
     int16_t pairs[768];
     size_t size = 0;
-    while (size != C64_AUDIO_PLAIN_SIZE) {
+    while (size != C64_AUDIO_PLAIN_SIZE + 1) {
         const unsigned level = 20 + rnd(40);
         for (unsigned i = 0; i < 768; i++) {
             pairs[i] = (int16_t)((int)rnd(2 * level + 1) - (int)level);
@@ -184,7 +185,7 @@ static void send_block_of_770(int who)
         size = wifi_enc_sound(pairs, 0, g_block, false, false, 0, packet, &next);
     }
     g_block++;
-    send_from(who, packet, size);
+    send_from(who, packet, cut ? C64_AUDIO_PLAIN_SIZE : size);
 }
 
 static void open_stream(int who)
@@ -402,7 +403,7 @@ static void every_link_with_everything_arriving(void)
             tick();
             send_plain(0);
             if (n % 2 == 0) {
-                n % 20 ? send_block(1, n % 3 == 0, i >= 6 && n % 200 > 100) : send_block_of_770(1);
+                n % 20 ? send_block(1, n % 3 == 0, i >= 6 && n % 200 > 100) : send_block_of_771(1, false);
             }
             if (rnd(3) == 0) {
                 send_junk((int)rnd(3));
@@ -445,7 +446,7 @@ static void changes_of_the_link(void)
             send_plain(0);
         }
         if (phase != 3 && n % 2 == 0) {
-            n % 30 ? send_block(1, rnd(2), n / 1000 % 2) : send_block_of_770(1);
+            n % 30 ? send_block(1, rnd(2), n / 1000 % 2) : send_block_of_771(1, false);
         }
         if (n % 700 == 0) {
             open_stream(1);
@@ -588,7 +589,7 @@ static void restarts_and_other_devices(void)
         g_ctx->handover_peer_ip_set = true; // the previous device goes on over Wi-Fi
         for (int n = 0; n < 200; n++) {
             tick();
-            n % 10 ? send_block(1, false, false) : send_block_of_770(1);
+            n % 10 ? send_block(1, false, false) : send_block_of_771(1, false);
             if (n > 100) {
                 send_plain(round % 3 ? 2 : 0);
             }
@@ -622,7 +623,7 @@ static void late_sound_from_the_same_address_is_silent(void)
             tick();
             send_plain(0);
             g_receiver = wifi_port;
-            send_block_of_770(0);
+            send_block_of_771(0, true);
             g_receiver = wired_port;
         }
         stop_threads();
