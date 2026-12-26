@@ -3,6 +3,7 @@ C64 Stream - asynchronous recording writer (C64CLK-005)
 */
 #include "c64-record-writer.h"
 
+#include <limits.h>
 #include <obs-module.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -31,6 +32,7 @@ struct c64_record_writer {
     struct c64_record_write_node *tail;
     size_t queued_bytes;
     uint32_t video_frames_written; /* frames flushed to the current AVI segment */
+    bool audio_broken;
     bool stopping;
     bool running;
     struct c64_source *context;
@@ -64,6 +66,9 @@ static void *c64_record_writer_thread(void *opaque)
         pthread_mutex_unlock(&writer->mutex);
 
         FILE *file = node->stream == C64_RECORD_WRITE_AUDIO ? context->audio_file : context->video_file;
+        if (node->stream == C64_RECORD_WRITE_AUDIO && writer->audio_broken) {
+            file = NULL;
+        }
         size_t written = 0;
         for (uint32_t i = 0; file && i < node->copies; i++) {
             written = fwrite(node->data, 1, node->size, file);
@@ -89,6 +94,13 @@ static void *c64_record_writer_thread(void *opaque)
             record_write_drop(context);
             C64_LOG_WARNING("" RECORD_LOG_PREFIX " Background recording write failed (%zu/%zu bytes)", written,
                             node->size);
+            // A part of a sample pair would shift all later bytes, which play
+            // as noise then. Without the way back, the sound of the file ends.
+            if (node->stream == C64_RECORD_WRITE_AUDIO && file) {
+                clearerr(file);
+                const uint64_t end = 44 + context->recorded_audio_bytes; // behind the header of 44 bytes
+                writer->audio_broken = end > LONG_MAX || fseek(file, (long)end, SEEK_SET) != 0;
+            }
         } else if (node->stream == C64_RECORD_WRITE_AUDIO) {
             context->recorded_audio_bytes += written;
             const long frames = (long)(written / 4);
