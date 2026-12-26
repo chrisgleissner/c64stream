@@ -1,0 +1,25 @@
+# The cable is pulled during a wired stream and plugged in again later. The
+# stream goes over to Wi-Fi and back without a restart of OBS or the source.
+name: NTSC cable pulled and plugged in again
+format: NTSC
+preset: Default
+duration: 34
+disable_pops: true
+skip_frame_logic_validation: true
+mock_rest_enabled: true
+network_simulation:
+  link:
+    ethernet: true
+    changes:
+      - {at_ms: 6000, ethernet: false}
+      - {at_ms: 14000, ethernet: true}
+overrides:
+  stream_control_transport: 0 # Auto
+  record_video: true
+  record_audio: true
+assertions:
+  - video_quality
+  - link_log
+thresholds:
+  link_log:
+    expected: "Ethernet, Wi-Fi, Ethernet"

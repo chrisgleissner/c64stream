@@ -1051,8 +1051,11 @@ jobs:
           - ntsc_transport_legacy
           - ntsc_transport_rest
           - ntsc_vintage_tv
+          - ntsc_wifi
+          - ntsc_link_change
           - pal_default
           - pal_default_720p
+          - pal_wifi_mono_loss
     defaults:
       run:
         shell: bash

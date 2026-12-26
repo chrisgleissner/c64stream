@@ -87,6 +87,51 @@ class MockC64UServer:
         self.palette_setting_requests = 0
         self.ftp_server: Optional[MockFtpServer] = None
         self._palette_lock = threading.Lock()
+        # Firmware with streams over Wi-Fi: whether the cable is plugged in
+        # (None: the firmware has no such streams) and the receiver of each
+        # stream by link, e.g. ("wifi", "video").
+        self.ethernet_up: Optional[bool] = None
+        self.wifi_host = ""
+        self.receivers: dict[tuple[str, str], Tuple[str, int]] = {}
+        self._link_lock = threading.Lock()
+
+    def enable_links(self, ethernet_up: bool, wifi_host: str) -> None:
+        self.ethernet_up = ethernet_up
+        self.wifi_host = wifi_host
+
+    def set_ethernet(self, up: bool) -> None:
+        """Plugs the cable in or pulls it, which ends the wired streams."""
+        logger.info(f"🔌 Mock Ethernet cable {'plugged in' if up else 'pulled'}")
+        with self._link_lock:
+            self.ethernet_up = up
+            if not up:
+                self.receivers.pop(("ethernet", "video"), None)
+                self.receivers.pop(("ethernet", "audio"), None)
+
+    def _handle_link_request(self, stream: str, action: str, dest: Optional[str]) -> int:
+        """Start or stop of a stream on a device with links; returns the HTTP status."""
+        link = "wifi" if action.endswith("_wifi") else "ethernet"
+        with self._link_lock:
+            if action.startswith("stop"):
+                self.receivers.pop((link, stream), None)
+                status = 200
+            elif link == "ethernet" and not self.ethernet_up:
+                status = 503
+            else:
+                host, _, port = str(dest).partition(":")
+                self.receivers[(link, stream)] = (host, int(port or (11001 if stream == "audio" else 11000)))
+                status = 200
+        logger.info(f"📶 {stream}:{action} -> {status}")
+        if status == 200 and action.startswith("start"):
+            self._trigger_event.set()
+        return status
+
+    def _stream_list(self) -> list[dict[str, Any]]:
+        with self._link_lock:
+            return [{"stream": stream, "interface": link,
+                     "source_ip": self.wifi_host if link == "wifi" else "127.0.0.1",
+                     "ip": f"{host}:{port}", "stops_in_ms": 0}
+                    for (link, stream), (host, port) in self.receivers.items()]
 
     def set_palette_setting(self, name: str) -> None:
         with self._palette_lock:
@@ -394,6 +439,8 @@ class MockC64UServer:
                         "unique_id": device["unique_id"],
                         "firmware_version": "9.9",
                     })
+                elif path.path == "/v1/streams" and mock.ethernet_up is not None:
+                    self._send_json({"streams": mock._stream_list()})
                 elif unquote(path.path) == "/v1/configs/U64 Specific Settings/Palette Definition":
                     with mock._palette_lock:
                         mock.palette_setting_requests += 1
@@ -433,7 +480,12 @@ class MockC64UServer:
 
             def do_PUT(self):
                 path = urlparse(self.path)
-                if path.path in ("/v1/streams/video:start", "/v1/streams/audio:start"):
+                stream, _, action = path.path.removeprefix("/v1/streams/").partition(":")
+                if mock.ethernet_up is not None and stream in ("video", "audio"):
+                    status = mock._handle_link_request(stream, action, parse_qs(path.query).get("ip", [None])[0])
+                    errors = ["Wired Ethernet link is down or has no IP address"] if status == 503 else []
+                    self._send_json({"errors": errors}, status)
+                elif path.path in ("/v1/streams/video:start", "/v1/streams/audio:start"):
                     stream_id = 1 if path.path.startswith("/v1/streams/audio") else 0
                     params = parse_qs(path.query)
                     dest = params.get("ip", [None])[0]
