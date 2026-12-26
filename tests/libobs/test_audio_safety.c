@@ -23,6 +23,7 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-stream-link.h"
 #include "c64-types.h"
 #include "c64-video.h"
+#include "c64-wifi-audio.h"
 
 #include <util/platform.h>
 
@@ -50,6 +51,7 @@ static int g_margin;
 
 // ---------------------------------------------------------------- the output
 
+static int g_expected = TONE_PEAK; // peak of the real sound
 static volatile long g_peak;
 static volatile long g_heard; // packets with sound
 
@@ -241,10 +243,23 @@ static void send_junk(int who)
 
 // ---------------------------------------------------------------- the plugin
 
-static void set_link(long link, bool sender_known)
+/* What the source knows about the senders, as c64-link-control.c sets it. */
+enum knowledge {
+    LISTED,       // the device has named the source of our sound
+    NOT_LISTED,   // it has not
+    OLD_FIRMWARE, // it has no Wi-Fi streams
+    NO_ANSWER,    // no request was possible
+};
+
+static void set_link(long link, enum knowledge knowledge)
 {
+    static const long rules[] = {C64_SOUND_LISTED, C64_SOUND_SILENT, C64_SOUND_ANY_WIRED, C64_SOUND_UNPROVEN};
     os_atomic_set_long(&g_ctx->active_link, link);
-    g_ctx->wifi_sender_ip = sender_known ? inet_addr(WIFI) : 0;
+    g_ctx->socket_link = (c64_link_t)link;
+    g_ctx->wifi_sender_ip = knowledge == LISTED ? inet_addr(WIFI) : 0;
+    g_ctx->sound_senders.wired_ip = knowledge == LISTED && link == C64_LINK_ETHERNET ? inet_addr(WIRED) : 0;
+    g_ctx->sound_senders.wifi_ip = knowledge == LISTED && link == C64_LINK_WIFI ? inet_addr(WIFI) : 0;
+    g_ctx->sound_senders.rule = rules[knowledge];
 }
 
 static void start_threads(void)
@@ -302,6 +317,7 @@ static void set_up(void)
     os_atomic_set_long(&g_peak, 0);
     os_atomic_set_long(&g_heard, 0);
     g_margin = 0;
+    g_expected = TONE_PEAK;
     g_ctx->record_video = true;
     assert(c64_start_video_recording(g_ctx));
     start_threads();
@@ -325,16 +341,19 @@ static int peak_of_recording(void)
     return peak;
 }
 
-static void tear_down(const char *what, bool sound_expected)
+// How much of the sound has to be heard.
+enum { NOTHING = 0, SOUND = 1, ANYTHING = 2 };
+
+static void tear_down(const char *what, int expected)
 {
     stop_threads();
     const int recorded = peak_of_recording();
     printf("%s: peak %ld, recorded %d, packets with sound %ld, refused %ld\n", what, os_atomic_load_long(&g_peak),
            recorded, os_atomic_load_long(&g_heard), g_ctx->audio_refused);
-    assert(os_atomic_load_long(&g_peak) <= TONE_PEAK + g_margin);
-    assert(recorded <= TONE_PEAK + g_margin);
-    assert(!sound_expected || os_atomic_load_long(&g_heard) > 20);
-    assert(sound_expected || os_atomic_load_long(&g_heard) == 0);
+    assert(os_atomic_load_long(&g_peak) <= g_expected + g_margin);
+    assert(recorded <= g_expected + g_margin);
+    assert(expected != SOUND || os_atomic_load_long(&g_heard) > 20);
+    assert(expected != NOTHING || os_atomic_load_long(&g_heard) == 0);
     for (int i = 0; i < 3; i++) {
         close(g_sockets[i]);
     }
@@ -349,16 +368,29 @@ static void tear_down(const char *what, bool sound_expected)
 
 // ----------------------------------------------------------------- the cases
 
-/* Both streams arrive, whatever link the source counts as its own, and junk
- * between them. */
+/* Both streams arrive, whatever the source knows about them, and junk between
+ * them. */
 static void every_link_with_everything_arriving(void)
 {
-    static const long links[] = {C64_LINK_NONE, C64_LINK_ETHERNET, C64_LINK_WIFI};
+    static const struct {
+        const char *what;
+        long link;
+        enum knowledge knowledge;
+        int sound;
+    } cases[] = {
+        {"Ethernet", C64_LINK_ETHERNET, LISTED, SOUND},
+        {"Wi-Fi", C64_LINK_WIFI, LISTED, SOUND},
+        {"Ethernet, sender not listed", C64_LINK_ETHERNET, NOT_LISTED, NOTHING},
+        {"Wi-Fi, sender not listed", C64_LINK_WIFI, NOT_LISTED, NOTHING},
+        // Until the first junk of another length comes from the same address.
+        {"Ethernet, no answer", C64_LINK_ETHERNET, NO_ANSWER, ANYTHING},
+        {"no link", C64_LINK_NONE, NO_ANSWER, ANYTHING},
+    };
     for (int i = 0; i < 12; i++) {
         char what[80];
         set_up();
         g_margin = i >= 6 ? MARGIN_24_KHZ : 0;
-        set_link(links[i % 3], (i / 3) & 1);
+        set_link(cases[i % 6].link, cases[i % 6].knowledge);
         g_ctx->expected_peer_ip_set = i >= 6;
         g_ctx->expected_peer_ip = inet_addr(WIFI);
         g_ctx->expected_peer_alt_ip_set = true;
@@ -374,9 +406,26 @@ static void every_link_with_everything_arriving(void)
                 send_junk((int)rnd(3));
             }
         }
-        snprintf(what, sizeof(what), "link %ld, Wi-Fi sender %s, device %s", links[i % 3],
-                 (i / 3) & 1 ? "known" : "unknown", i >= 6 ? "known" : "unknown");
-        tear_down(what, true);
+        snprintf(what, sizeof(what), "%s, device %s", cases[i % 6].what, i >= 6 ? "known" : "unknown");
+        tear_down(what, cases[i % 6].sound);
+    }
+}
+
+/* Firmware without Wi-Fi streams, and a source that can ask nothing: the wired
+ * stream alone, with junk from elsewhere. */
+static void a_wired_device_without_the_list_is_heard(void)
+{
+    for (int i = 0; i < 2; i++) {
+        set_up();
+        set_link(i ? C64_LINK_NONE : C64_LINK_ETHERNET, i ? NO_ANSWER : OLD_FIRMWARE);
+        for (int n = 0; n < 1500; n++) {
+            tick();
+            send_plain(0);
+            if (rnd(3) == 0) {
+                send_junk(1 + (int)rnd(2));
+            }
+        }
+        tear_down(i ? "wired, no answer" : "wired, old firmware", SOUND);
     }
 }
 
@@ -387,7 +436,7 @@ static void changes_of_the_link(void)
     for (int n = 0; n < 6000; n++) {
         tick();
         if (n % 150 == 0) {
-            set_link((long)rnd(3), rnd(2)); // late: the old packets go on
+            set_link((long)rnd(3), rnd(4) ? LISTED : NOT_LISTED); // late: the old packets go on
         }
         const int phase = n / 500 % 4;
         if (phase != 1) {
@@ -404,14 +453,102 @@ static void changes_of_the_link(void)
             g_plain_number = (uint16_t)rnd(65536);
         }
     }
-    tear_down("changes of the link", true);
+    tear_down("changes of the link", SOUND);
+}
+
+/* Wired tones of 1,067 Hz and 1,333 Hz. One packet in 15 and in 3 begins like
+ * Wi-Fi sound, and those of the second one are valid Wi-Fi packets. */
+static const struct {
+    int peak;
+    int period;
+} kTones[] = {{8000, 45}, {7550, 36}};
+
+static size_t loud_tone_packet(uint8_t packet[C64_AUDIO_PLAIN_SIZE], unsigned number, int peak, int period)
+{
+    packet[0] = (uint8_t)number;
+    packet[1] = (uint8_t)(number >> 8);
+    for (unsigned i = 0; i < 384; i++) {
+        const int16_t value = (int16_t)lrint(peak * sin(2 * 3.14159265358979 * (number * 192U + i / 2) / period));
+        memcpy(packet + 2 + 2 * i, &value, 2);
+    }
+    return C64_AUDIO_PLAIN_SIZE;
+}
+
+static void a_loud_wired_tone_loses_no_packet(void)
+{
+    enum { COUNT = 3000 };
+    uint8_t packet[C64_AUDIO_PLAIN_SIZE];
+    struct c64_wifi_audio_block block;
+    for (int i = 0; i < 4; i++) {
+        const int late = i / 2;
+        int both = 0;
+        set_up();
+        g_expected = late ? 0 : kTones[i % 2].peak;
+        set_link(late ? C64_LINK_WIFI : C64_LINK_ETHERNET, LISTED);
+        for (unsigned n = 0; n < COUNT; n++) {
+            tick();
+            send_from(0, packet, loud_tone_packet(packet, n, kTones[i % 2].peak, kTones[i % 2].period));
+            both += c64_wifi_audio_decode(packet, sizeof(packet), &block);
+        }
+        stop_threads();
+        assert(i % 2 == 0 || both >= COUNT / 3);
+        // The first two only confirm that a stream begins.
+        assert(os_atomic_load_long(&g_heard) == (late ? 0 : COUNT - 2));
+        assert(g_ctx->audio_refused == 0 && g_ctx->audio_timeline.packets_lost == 0);
+        start_threads();
+        tear_down(late ? "late wired tone on Wi-Fi" : "loud wired tone", late ? NOTHING : SOUND);
+    }
+}
+
+/* Wi-Fi packets that were damaged: one bit, a wrong format, or cut to the length
+ * of an Ethernet packet. On both links, for they can also be late. */
+static void damaged_blocks_are_silent(void)
+{
+    for (int link = 0; link < 2; link++) {
+        set_up();
+        set_link(link ? C64_LINK_WIFI : C64_LINK_ETHERNET, LISTED);
+        int passed = 0;
+        for (int n = 0; n < 6000; n++) {
+            uint8_t packet[1500];
+            int16_t pairs[768];
+            struct c64_wifi_audio_block block;
+            tick();
+            if (link == 0) {
+                send_plain(0);
+            }
+            const unsigned level = 20 + rnd(60);
+            for (unsigned i = 0; i < 768; i++) {
+                pairs[i] = (int16_t)((int)rnd(2 * level + 1) - (int)level);
+            }
+            unsigned next;
+            size_t size = wifi_enc_sound(pairs, 0, g_block++, false, false, 0, packet, &next);
+            const unsigned what = rnd(4);
+            if (what == 0) {
+                packet[2] |= 0x10;
+            } else if (what == 1 && size > C64_AUDIO_PLAIN_SIZE) {
+                size = C64_AUDIO_PLAIN_SIZE;
+            } else if (what == 2) {
+                packet[2 + rnd((unsigned)size - 2)] ^= (uint8_t)(1U << rnd(8));
+                if (c64_wifi_audio_decode(packet, size, &block)) {
+                    // Another valid packet. Only the checksum of UDP tells: the
+                    // network drops it before any program gets it.
+                    passed++;
+                    continue;
+                }
+            }
+            send_from(1, packet, size);
+        }
+        printf("%d packets with one wrong bit are valid ones; ", passed);
+        assert(os_atomic_load_long(&g_peak) > 20);
+        tear_down(link ? "damaged packets on Wi-Fi" : "damaged late packets on Ethernet", link ? ANYTHING : SOUND);
+    }
 }
 
 /* The Ethernet stream alone, with everything that can go wrong on its way. */
 static void lost_late_and_repeated_packets(void)
 {
     set_up();
-    set_link(C64_LINK_ETHERNET, false);
+    set_link(C64_LINK_ETHERNET, LISTED);
     uint8_t late[C64_AUDIO_PLAIN_SIZE];
     for (int n = 0; n < 4000; n++) {
         tick();
@@ -430,7 +567,7 @@ static void lost_late_and_repeated_packets(void)
         }
         send_plain(0);
     }
-    tear_down("lost, late and repeated packets", true);
+    tear_down("lost, late and repeated packets", SOUND);
 }
 
 static void restarts_and_other_devices(void)
@@ -439,7 +576,9 @@ static void restarts_and_other_devices(void)
     for (int round = 0; round < 12; round++) {
         stop_threads();
         start_threads();
-        set_link(round % 2 ? C64_LINK_WIFI : C64_LINK_ETHERNET, round % 4 > 1);
+        set_link(C64_LINK_ETHERNET, round % 3 ? OLD_FIRMWARE : LISTED);
+        g_ctx->handover_sound_senders.wifi_ip = inet_addr(WIFI);
+        g_ctx->handover_sound_senders.rule = C64_SOUND_LISTED;
         g_ctx->expected_peer_ip_set = true;
         g_ctx->expected_peer_ip = inet_addr(round % 3 ? OTHER : WIRED);
         g_ctx->expected_peer_alt_ip_set = false;
@@ -456,22 +595,53 @@ static void restarts_and_other_devices(void)
             }
         }
     }
-    tear_down("restarts and another device", true);
+    tear_down("restarts and another device", SOUND);
+}
+
+/* Both interfaces of a device can have the same address. Its Wi-Fi sound goes on
+ * for a while after a change to Ethernet, to the port that was used for it. */
+static void late_sound_from_the_same_address_is_silent(void)
+{
+    set_up();
+    for (int round = 0; round < 10; round++) {
+        set_link(C64_LINK_WIFI, LISTED);
+        g_ctx->sound_senders.wifi_ip = inet_addr(WIRED);
+        for (int n = 0; n < 200; n++) {
+            tick();
+            send_block(0, false, false);
+        }
+        const struct sockaddr_in wifi_port = g_receiver;
+        stop_threads();
+        start_threads();
+        const struct sockaddr_in wired_port = g_receiver;
+        assert(wifi_port.sin_port != wired_port.sin_port);
+        set_link(C64_LINK_ETHERNET, LISTED);
+        for (int n = 0; n < 200; n++) {
+            tick();
+            send_plain(0);
+            g_receiver = wifi_port;
+            send_block_of_770(0);
+            g_receiver = wired_port;
+        }
+        stop_threads();
+        start_threads();
+    }
+    tear_down("late sound from the same address", SOUND);
 }
 
 static void junk_alone_is_silent(void)
 {
     static const long links[] = {C64_LINK_NONE, C64_LINK_ETHERNET, C64_LINK_WIFI};
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 12; i++) {
         set_up();
-        set_link(links[i], false);
-        for (int n = 0; n < 20000; n++) {
+        set_link(links[i % 3], (enum knowledge)(i / 3));
+        for (int n = 0; n < 8000; n++) {
             if (n % 8 == 0) {
                 tick();
             }
             send_junk((int)rnd(3));
         }
-        tear_down("junk alone", false);
+        tear_down("junk alone", NOTHING);
     }
 }
 
@@ -479,7 +649,7 @@ static void junk_alone_is_silent(void)
 static void coded_data_with_right_numbers_is_silent(void)
 {
     set_up();
-    set_link(C64_LINK_ETHERNET, false);
+    set_link(C64_LINK_ETHERNET, LISTED);
     for (int n = 0; n < 3000; n++) {
         tick();
         uint8_t packet[C64_AUDIO_PLAIN_SIZE];
@@ -491,14 +661,14 @@ static void coded_data_with_right_numbers_is_silent(void)
         send_from(0, packet, sizeof(packet));
     }
     assert(os_atomic_load_long(&g_heard) == 0);
-    tear_down("coded data with right numbers", false);
+    tear_down("coded data with right numbers", NOTHING);
 }
 
 /* A write that ends within a sample must not shift the rest of the recording. */
 static void a_full_disk_keeps_the_samples_whole(void)
 {
     set_up();
-    set_link(C64_LINK_ETHERNET, false);
+    set_link(C64_LINK_ETHERNET, LISTED);
     signal(SIGXFSZ, SIG_IGN);
     struct rlimit limit;
     assert(getrlimit(RLIMIT_FSIZE, &limit) == 0);
@@ -512,7 +682,7 @@ static void a_full_disk_keeps_the_samples_whole(void)
         send_plain(0);
     }
     assert(os_atomic_load_long(&g_ctx->record_write_drops) > 0);
-    tear_down("recording on a full disk", true);
+    tear_down("recording on a full disk", SOUND);
 }
 
 /* Data that has got behind the receiver in any other way than through its
@@ -543,16 +713,20 @@ static void unsealed_data_is_silent(void)
     memset(packet, 0, sizeof(packet));
     assert(!c64_audio_guard_allows(packet, C64_AUDIO_SEALED_SIZE)); // an empty slot
     start_threads();
-    tear_down("unsealed data", false);
+    tear_down("unsealed data", NOTHING);
 }
 
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     every_link_with_everything_arriving();
+    a_wired_device_without_the_list_is_heard();
     changes_of_the_link();
+    a_loud_wired_tone_loses_no_packet();
+    damaged_blocks_are_silent();
     lost_late_and_repeated_packets();
     restarts_and_other_devices();
+    late_sound_from_the_same_address_is_silent();
     junk_alone_is_silent();
     coded_data_with_right_numbers_is_silent();
     a_full_disk_keeps_the_samples_whole();

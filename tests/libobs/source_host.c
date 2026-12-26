@@ -13,6 +13,7 @@ See <https://www.gnu.org/licenses/> for details.
  *   click KEY                       press a button in Properties
  *   settings                        print all settings as one line of JSON
  *   peak                            print the loudest sample since the last time
+ *   mix FILE                        write what the mixer puts out, as float samples of one side
  *   close                           remove the source and wait until it is gone
  * Every command is answered with one line that starts with "= ". */
 #include <obs.h>
@@ -125,6 +126,12 @@ static void note_sound(void *param, obs_source_t *source, const struct audio_dat
     }
 }
 
+static void note_mix(void *param, size_t track, struct audio_data *audio)
+{
+    (void)track;
+    fwrite(audio->data[0], sizeof(float), audio->frames, param);
+}
+
 static void click(obs_source_t *source, const char *key)
 {
     obs_properties_t *properties = obs_source_properties(source);
@@ -166,7 +173,7 @@ int main(int argc, char **argv)
         } else if (!strcmp(command, "create")) {
             source = obs_source_create("c64_source", "test", prepared, NULL);
             obs_source_add_audio_capture_callback(source, note_sound, NULL);
-            obs_source_inc_active(source);
+            obs_set_output_source(0, source); // in the mix; also makes it active
             obs_source_inc_showing(source);
             printf("= created\n");
         } else if (!strcmp(command, "update")) {
@@ -176,6 +183,11 @@ int main(int argc, char **argv)
             click(source, key);
         } else if (!strcmp(command, "peak")) {
             printf("= %ld\n", os_atomic_set_long(&g_peak, 0));
+        } else if (!strcmp(command, "mix")) {
+            FILE *file = fopen(key, "wb");
+            setvbuf(file, NULL, _IONBF, 0);
+            obs_add_raw_audio_callback(0, NULL, note_mix, file);
+            printf("= mixing\n");
         } else if (!strcmp(command, "settings")) {
             obs_data_t *settings = obs_source_get_settings(source);
             printf("= %s\n", obs_data_get_json(settings));
@@ -184,7 +196,7 @@ int main(int argc, char **argv)
             const uint64_t started = os_gettime_ns();
             obs_source_remove_audio_capture_callback(source, note_sound, NULL);
             obs_source_dec_showing(source);
-            obs_source_dec_active(source);
+            obs_set_output_source(0, NULL);
             obs_source_remove(source);
             obs_source_release(source);
             source = NULL;

@@ -15,6 +15,8 @@ from .ftp import MockFtpServer
 logger = logging.getLogger(__name__)
 
 WIRED_HOST = "127.0.0.1"  # of a device with links
+ENCODINGS = {("ethernet", "video"): "raw", ("ethernet", "audio"): "pcm",
+             ("wifi", "video"): "context", ("wifi", "audio"): "rice"}
 
 class MockC64UServer:
     """Mock C64 Ultimate device. Always serves the legacy TCP control protocol
@@ -166,6 +168,7 @@ class MockC64UServer:
         with self._link_lock:
             return [{"stream": stream, "interface": link,
                      "source_ip": self.wifi_host if link == "wifi" else WIRED_HOST,
+                     "encoding": ENCODINGS[link, stream],
                      "ip": f"{host}:{port}", "stops_in_ms": 0}
                     for (link, stream), (host, port) in self.receivers.items()]
 

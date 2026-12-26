@@ -7,12 +7,15 @@ receivers. The fake devices use ports 80 and 64, so the test has to run as root.
 Usage: test_source.py CASE SOURCE_HOST PLUGIN DATA_DIRECTORY
 """
 
+import array
 import os
 import random
 import shutil
+import socket
 import struct
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -22,7 +25,7 @@ from lab import Device, Obs, now, pack_sound
 SKIPPED = 77
 WIRED_VIDEO = "ethernet video 127.0.0.1:11000"
 WIRED_AUDIO = "ethernet audio 127.0.0.1:11001"
-WIFI = ["wifi audio 127.0.0.1:11001", "wifi video 127.0.0.1:11000"]
+WIFI = ["wifi audio 127.0.0.1:11011", "wifi video 127.0.0.1:11010"]
 WIRED = [WIRED_AUDIO, WIRED_VIDEO]
 
 
@@ -116,7 +119,7 @@ def the_wifi_address_works_without_ident(obs: Obs) -> None:
     must not be asked with the password."""
     device = Device("AAAA01", "127.0.1.2", wifi="127.0.0.3", password="secret", ident=False)
     obs.create(c64_host="127.0.0.3", c64_password="secret")
-    wait_for(lambda: any("accepting it" in line for _, line in obs.log), "packets from the wired address")
+    wait_for(lambda: any("FIRST VIDEO SUBMIT" in line for _, line in obs.log), "a picture")
     time.sleep(3)
     quiet_from = now()
     time.sleep(10)
@@ -152,6 +155,7 @@ def no_packet_is_taken_for_one_of_the_other_link(obs: Obs) -> None:
     obs.create(c64_host="127.0.0.3")
     wait_for(lambda: WIRED_VIDEO in device.streams(), "stream over Ethernet")
     listen("Ethernet while Wi-Fi packets arrive", 8)
+    device.interrupt("wifi")  # it belongs to another program, and is not taken from it
     obs.update(connection=2)
     wait_for(lambda: any(":start_wifi" in request.path for request in device.requests), "start over Wi-Fi")
     time.sleep(2)
@@ -171,8 +175,161 @@ def no_packet_is_taken_for_one_of_the_other_link(obs: Obs) -> None:
     assert all(level in range(200, 300) for level in levels.values()), levels
 
 
+def one_address_for_both_links_is_enough(obs: Obs) -> None:
+    """Both interfaces of the device have the same address, and it goes on
+    sending over the link that the source has left."""
+    noise = random.Random(1)
+    device = Device("AAAA01", "127.0.0.2", wifi="127.0.0.2")
+    device.ignores_stops = True
+    device.wired_sound = struct.pack("<h", 200) * 384
+    while len(device.wifi_sound) != 768:
+        level = noise.randint(8, 100)
+        device.wifi_sound = pack_sound([noise.randint(-level, level) for _ in range(768)])
+    levels = []
+    obs.create(c64_host="127.0.0.2", connection=1)
+    for connection, streams in ((1, WIRED), (2, WIFI), (1, WIRED), (2, WIFI)):
+        obs.update(connection=connection)
+        wait_for(lambda: set(streams) <= set(device.streams()), "stream over the other link")
+        time.sleep(3)  # the sound of the link before has been played
+        obs.do("peak")
+        time.sleep(6)
+        levels.append(int(obs.do("peak")))
+    print(levels)
+    assert device.streams() == sorted(WIRED + WIFI)
+    assert all(level in range(200, 300) for level in levels[0::2]), levels
+    assert all(level in range(1, 130) for level in levels[1::2]), levels
+
+    # The ports of the Wi-Fi stream become those for Ethernet. The Wi-Fi stream
+    # goes on for a while, although the list does not show it. Its data could be
+    # samples, and nothing else arrives that shows the difference.
+    device.wired_sound = b""
+    device.wifi_sound = b"".join(struct.pack("<h", 20000 if i // 40 % 2 else -20000) * 2 for i in range(192))
+    device.late_wifi = "127.0.0.1:11011"
+    device.interrupt("wifi")
+    obs.update(connection=1, video_port=11010, audio_port=11011)
+    wait_for(lambda: "ethernet audio 127.0.0.1:11011" in device.streams(), "stream at the other ports")
+    time.sleep(2)
+    device.late_wifi = ""
+    device.wired_sound = struct.pack("<h", 200) * 384
+    time.sleep(7)
+    level = int(obs.do("peak"))
+    print(level)
+    assert level in range(200, 300), level
+
+    # Nothing is between the last look at the receivers and the start.
+    targets = [(request.method, request.path) for request in device.requests]
+    starts = [i for i, (method, target) in enumerate(targets) if method == "PUT" and "video:start" in target]
+    assert len(starts) >= 5
+    assert all(targets[i - 1] == ("GET", "/v1/streams") for i in starts), targets
+
+
+class Client:
+    """Another program that has streams of the device."""
+
+    def __init__(self, device: Device, links: tuple[str, ...]):
+        self.device = device
+        self.streams = []
+        self.numbers: dict[str, list[int]] = {}
+        for link in links:
+            for kind in ("video", "audio"):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.bind(("127.0.0.9", 0))
+                to = f"127.0.0.9:{sock.getsockname()[1]}"
+                device.receivers[(link, kind)] = to
+                self.streams.append(f"{link} {kind} {to}")
+                self.numbers[f"{link} {kind}"] = []
+                threading.Thread(target=self._receive, args=(sock, self.numbers[f"{link} {kind}"]), daemon=True).start()
+
+    @staticmethod
+    def _receive(sock: socket.socket, numbers: list[int]) -> None:
+        while True:
+            numbers.append(int.from_bytes(sock.recv(2000)[:2], "little"))
+
+    def check(self) -> None:
+        assert set(self.streams) <= set(self.device.streams()), f"{self.streams} became {self.device.streams()}"
+        for name, numbers in self.numbers.items():
+            assert len(numbers) > 100, f"{name}: no packets"
+            assert all(b - a == 1 for a, b in zip(numbers, numbers[1:])), f"{name}: a gap or a restart"
+
+
+def a_stream_in_use_is_never_interrupted(obs: Obs) -> None:
+    """Another program has the stream over Ethernet, over Wi-Fi or over both.
+    With every setting of Connection it goes on without a gap."""
+    first = True
+    for links in (("ethernet",), ("wifi",), ("ethernet", "wifi")):
+        for connection in (0, 1, 2):
+            if not first:
+                obs.restart()
+            first = False
+            device = Device("AAAA01", "127.0.0.2", wifi="127.0.0.3")
+            client = Client(device, links)
+            free = {0: ("ethernet", "wifi"), 1: ("ethernet",), 2: ("wifi",)}[connection]
+            use = next((link for link in free if link not in links), None)
+            expected = sorted(client.streams + {"ethernet": WIRED, "wifi": WIFI, None: []}[use])
+            obs.create(c64_host="127.0.0.2", connection=connection)
+            wait_for(lambda: device.streams() == expected, f"{links} in use, connection {connection}")
+            time.sleep(6)
+            assert device.streams() == expected
+            client.check()
+            interrupting = [request.path for request in device.requests if request.method == "PUT" and any(
+                request.path.partition(":")[2].partition("?")[0] in (("start_wifi", "stop_wifi") if link == "wifi"
+                                                                     else ("start", "stop")) for link in links)]
+            assert not interrupting, interrupting
+            if use:
+                obs.do("close")
+                wait_for(lambda: device.streams() == sorted(client.streams), "end of the stream of the source")
+                client.check()
+            elif connection == 1:
+                obs.do("click wifi_take_over")
+                wait_for(lambda: set(WIRED) <= set(device.streams()), "stream after the click")
+                assert not [stream for stream in client.streams if "ethernet" in stream and stream in device.streams()]
+            device.down(device.wired)
+            device.down("127.0.0.3")
+            device.interrupt()
+
+
+def holes(samples: "array.array[float]") -> list[float]:
+    """The times, in seconds, of silence for 1 ms or more between sound."""
+    loud = [i for i in range(0, len(samples) - 48, 48) if max(map(abs, samples[i:i + 48])) > 0.01]
+    return [round(a / 48000, 2) for a, b in zip(loud, loud[1:]) if b - a > 48]
+
+
+def lost_sound_leaves_no_hole_in_the_mix(obs: Obs) -> None:
+    """A lost block is filled when the next one has arrived. The mixer must not
+    have played its time by then, nor that of packets that come late. OBS plays
+    a source later for good once that has happened, so only the first hole of a
+    process shows."""
+    device = Device("AAAA01", "127.0.0.2", wifi="127.0.0.3")
+    device.tone = True
+    found = []
+    for run in range(6):
+        if run:
+            obs.restart()
+            device.interrupt()
+            device.lose = 0.0
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "mix"
+            obs.do(f"mix {file}")
+            obs.create(c64_host="127.0.0.2", connection=2)
+            wait_for(lambda: device.streams() == WIFI, "stream over Wi-Fi")
+            time.sleep(4)
+            if run % 2:
+                device.lose = 0.03
+                time.sleep(10)
+            else:
+                device.pause = 0.06
+                time.sleep(1)
+            samples = array.array("f", file.read_bytes()[: file.stat().st_size // 4 * 4])
+        assert max(samples) > 0.2, "no sound"
+        found.append(("3 % lost" if run % 2 else "a pause of 60 ms", holes(samples)))
+    print(found)
+    assert not any(times for _, times in found), found
+
+
 CASES = [unsaved_settings_stay, find_devices_keeps_the_wifi_stream, a_silent_device_is_searched,
-         the_wifi_address_works_without_ident, no_packet_is_taken_for_one_of_the_other_link]
+         the_wifi_address_works_without_ident, no_packet_is_taken_for_one_of_the_other_link,
+         one_address_for_both_links_is_enough, a_stream_in_use_is_never_interrupted,
+         lost_sound_leaves_no_hole_in_the_mix]
 
 
 def main() -> int:
