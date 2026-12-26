@@ -63,6 +63,7 @@ void *audio_thread_func(void *data)
     uint32_t wouldblock_spins = 0;
     struct c64_wifi_audio *wifi_audio = NULL; // allocated by the first Wi-Fi packet
     struct c64_wifi_audio_target wifi_target = {.context = context};
+    uint32_t packed_sender = 0;
 
     C64_LOG_DEBUG("" AUDIO_LOG_PREFIX " Audio receiver thread started on port %u", context->audio_port);
 
@@ -130,9 +131,10 @@ void *audio_thread_func(void *data)
         // Stage-1: UDP ingest
         // Keep the socket receive path minimal to avoid receiver-side backpressure.
         // No parsing, no sorting, no per-packet logging, no blocking.
-        const bool wifi = c64_audio_packet_is_wifi(context, &sender_addr);
+        const bool wifi =
+            c64_wifi_audio_is_packet(packet, (size_t)received, sender_addr.sin_addr.s_addr, &packed_sender);
         const bool opening = wifi && received == C64_WIFI_AUDIO_OPENING_SIZE;
-        if (!opening && (wifi ? received <= C64_WIFI_AUDIO_HEADER_SIZE : received != C64_AUDIO_PACKET_SIZE)) {
+        if (!opening && received <= C64_WIFI_AUDIO_HEADER_SIZE) {
             continue;
         }
 

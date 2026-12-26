@@ -391,7 +391,6 @@ static void refused_ethernet_falls_back_to_wifi_in_the_same_start(void)
         // The stream comes from the Wi-Fi address, which the receivers now accept.
         const struct sockaddr_in wifi = sender(FAKE_WIFI_IP);
         assert(c64_packet_from_expected_peer(g_ctx, &wifi));
-        assert(c64_audio_packet_is_wifi(g_ctx, &wifi));
         assert(fake_wifi_logged(&g_device, "video:start_wifi?ip=" VIDEO_DEST "&frame_interval=1&palette=0\n") == 1);
         assert(fake_wifi_logged(&g_device,
                                 "audio:start_wifi?ip=" AUDIO_DEST "&channel_mode=auto&sample_rate=48000\n") == 1);
@@ -1965,18 +1964,12 @@ static void losses_are_shown_until_a_quiet_minute(void)
 static void only_one_stream_reaches_the_pipeline(void)
 {
     set_up();
-    const struct sockaddr_in wired = sender(FAKE_WIRED_IP);
-    const struct sockaddr_in wifi = sender(FAKE_WIFI_IP);
     g_ctx->active_link = C64_LINK_ETHERNET;
     assert(c64_packet_on_active_link(g_ctx, false, false));
     assert(!c64_packet_on_active_link(g_ctx, true, false));
     assert(!c64_source_on_wifi(g_ctx));
-    assert(!c64_audio_packet_is_wifi(g_ctx, &wired));
     g_ctx->active_link = C64_LINK_WIFI;
-    assert(c64_audio_packet_is_wifi(g_ctx, &wired)); // the sender is not known: the link in use decides
-    g_ctx->wifi_sender_ip = wifi.sin_addr.s_addr;
-    assert(!c64_audio_packet_is_wifi(g_ctx, &wired));
-    assert(c64_audio_packet_is_wifi(g_ctx, &wifi));
+    g_ctx->wifi_sender_ip = sender(FAKE_WIFI_IP).sin_addr.s_addr;
     assert(!c64_packet_on_active_link(g_ctx, false, false));
     assert(c64_packet_on_active_link(g_ctx, false, true)); // previous device during a switch
     assert(c64_packet_on_active_link(g_ctx, true, false));

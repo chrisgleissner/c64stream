@@ -36,6 +36,7 @@ extern "C" {
 #define C64_WIFI_AUDIO_MAX_PACKET_SIZE 1440
 #define C64_WIFI_AUDIO_BLOCK_PAIRS 384    // 8 ms at 48 kHz; half of it at 24 kHz
 #define C64_WIFI_AUDIO_OUT_PAIRS 192      // pairs in an Ethernet audio packet
+#define C64_WIFI_AUDIO_OUT_SIZE (2 + 4 * C64_WIFI_AUDIO_OUT_PAIRS)
 #define C64_WIFI_AUDIO_BLOCKS_AHEAD 250   // a step of up to this many blocks is the next block or a gap
 #define C64_WIFI_AUDIO_BLOCKS_BEHIND 16   // a block of up to this many blocks back is late
 #define C64_WIFI_AUDIO_HISTORY_PAIRS 4800 // 100 ms at 48 kHz: the last 20 ms compared 80 ms back
@@ -78,7 +79,7 @@ struct c64_wifi_audio {
     unsigned history_pairs;
     int16_t taps[2][10]; // newest pair first: input of the filter that doubles the rate
 
-    uint8_t out[2 + 4 * C64_WIFI_AUDIO_OUT_PAIRS];
+    uint8_t out[C64_WIFI_AUDIO_OUT_SIZE];
     unsigned out_pairs;
     uint16_t out_number;
 
@@ -105,6 +106,14 @@ enum c64_wifi_audio_result c64_wifi_audio_feed(struct c64_wifi_audio *audio, con
 /* Decodes one packet of sound format 0. Returns false for anything that the
  * format does not allow, without reading past `size`. */
 bool c64_wifi_audio_decode(const uint8_t *data, size_t size, struct c64_wifi_audio_block *block);
+
+/* Whether a sound packet is one of the Wi-Fi stream. During a change of the link
+ * both streams can arrive, whatever the source has asked for, so the packet
+ * itself decides: an Ethernet packet always has the same length, and a packed one
+ * of that length decodes to exactly its last byte, which samples do not. A sound
+ * format that this version does not know shows by the other lengths of its
+ * stream: `packed_sender` keeps the address they came from, 0 at the start. */
+bool c64_wifi_audio_is_packet(const uint8_t *data, size_t size, uint32_t sender, uint32_t *packed_sender);
 
 #ifdef __cplusplus
 }

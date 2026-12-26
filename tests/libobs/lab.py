@@ -29,6 +29,27 @@ class Request(NamedTuple):
     password: Optional[str]
 
 
+def pack_sound(samples: list[int]) -> bytes:
+    """A block of 384 stereo pairs as a packet of the Wi-Fi stream, without the
+    block number (doc/c64/c64u-stream-spec.md)."""
+    bits: list[int] = []
+    before, mean = [0, 0], [1024, 1024]
+    for i in range(0, len(samples), 2):
+        for channel, value in enumerate((samples[i], samples[i + 1] - samples[i])):
+            error = value - before[channel]
+            before[channel] = value
+            u = 2 * error if error >= 0 else -2 * error - 1
+            k = (mean[channel] >> 4).bit_length()
+            q = min(u >> k, 8)
+            bits += [1] * q + ([0] if q < 8 else [])
+            bits += [u >> bit & 1 for bit in range(k if q < 8 else 20)]
+            mean[channel] += u - (mean[channel] >> 3)
+    code = bytearray((len(bits) + 7) // 8)
+    for at, bit in enumerate(bits):
+        code[at >> 3] |= bit << (at & 7)
+    return bytes([0, 0]) + bytes(code)
+
+
 class Device:
     """Answers at port 80 (REST) and port 64 (ident) of each address that is up,
     and sends the streams that were asked for."""
@@ -39,6 +60,10 @@ class Device:
         self.wifi = wifi
         self.password = password
         self.ident = ident
+        self.ignores_stops = False
+        self.delay = 0.0  # seconds before a stream starts
+        self.wired_sound = bytes(768)
+        self.wifi_sound = bytes([4, 0]) + bytes(100)
         self.receivers: dict[tuple[str, str], str] = {}  # (interface, stream) -> destination
         self.requests: list[Request] = []
         self._servers: dict[str, tuple[Any, ...]] = {}
@@ -88,6 +113,8 @@ class Device:
 
     def handle(self, method: str, address: str, target: str, password: Optional[str]) -> tuple[int, dict[str, Any]]:
         url = urllib.parse.urlparse(target)
+        if ":start" in url.path:
+            time.sleep(self.delay)
         with self._lock:
             self.requests.append(Request(now(), address, method, urllib.parse.unquote(target), password))
             if self.password and password != self.password:
@@ -102,6 +129,8 @@ class Device:
             if method != "PUT" or not action:
                 return 404, {"errors": ["Not found."]}
             interface = "wifi" if action.endswith("_wifi") else "ethernet"
+            if action.startswith("stop") and self.ignores_stops:
+                return 503, {"errors": ["Not possible."]}
             if action.startswith("stop"):
                 self.receivers.pop((interface, stream), None)
             elif (self.wifi if interface == "wifi" else self.wired) not in self._servers:
@@ -131,7 +160,7 @@ class Device:
         sockets: dict[str, socket.socket] = {}
         counters: dict[tuple[str, str], int] = {}
 
-        def send(interface: str, stream: str, to: str, header: bytes, size: int) -> None:
+        def send(interface: str, stream: str, to: str, content: bytes) -> None:
             address = self.wifi if interface == "wifi" else self.wired
             if address not in sockets:
                 sockets[address] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -139,7 +168,7 @@ class Device:
             host, _, port = to.rpartition(":")
             count = counters.get((interface, stream), 0)
             counters[(interface, stream)] = count + 1
-            sockets[address].sendto(struct.pack("<H", count & 0xFFFF) + header + bytes(size), (host, int(port)))
+            sockets[address].sendto(struct.pack("<H", count & 0xFFFF) + content, (host, int(port)))
 
         frame = 0
         while True:
@@ -149,16 +178,19 @@ class Device:
                 receivers = dict(self.receivers)
             for (interface, stream), to in receivers.items():
                 if interface == "wifi":
-                    header = struct.pack("<HHHBBH", frame & 0xFFFF, 0x8000, 384, 120, 4, 2) if stream == "video" \
-                        else struct.pack("<BB", 4, 0)
-                    send(interface, stream, to, header, 100)
+                    if stream == "video":
+                        send(interface, stream, to,
+                             struct.pack("<HHHBBH", frame & 0xFFFF, 0x8000, 384, 120, 4, 2) + bytes(100))
+                    else:
+                        send(interface, stream, to, self.wifi_sound)
                 elif stream == "video":
                     for part in range(60 if frame % 5 == 0 else 0):  # every fifth picture is enough
                         line = part * 4 | (0x8000 if part == 59 else 0)
-                        send(interface, stream, to, struct.pack("<HHHBBH", frame & 0xFFFF, line, 384, 4, 4, 0), 768)
+                        send(interface, stream, to,
+                             struct.pack("<HHHBBH", frame & 0xFFFF, line, 384, 4, 4, 0) + bytes(768))
                 else:
                     for _ in range(5):
-                        send(interface, stream, to, b"", 768)
+                        send(interface, stream, to, self.wired_sound)
 
 
 class _Server(http.server.ThreadingHTTPServer):

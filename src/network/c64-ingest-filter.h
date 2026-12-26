@@ -15,6 +15,7 @@ See <https://www.gnu.org/licenses/> for details.
 // inline ownership check below can be shared by both the video and audio
 // receiver paths without each one re-implementing it (DRY).
 #include "c64-types.h"
+#include "c64-protocol.h"
 
 // Expands a network-byte-order IPv4 address into four %u arguments.
 #define C64_IPV4_ARGS(ip)                                                                                              \
@@ -142,11 +143,10 @@ static inline bool c64_source_on_wifi(const struct c64_source *context)
     return active == C64_LINK_WIFI || (active == C64_LINK_NONE && context->wifi_sender_ip != 0);
 }
 
-/** Whether a sound packet is one of the Wi-Fi stream: it can be as long as a
- * wired one, so only the sender and the link in use tell. */
-static inline bool c64_audio_packet_is_wifi(const struct c64_source *context, const struct sockaddr_in *from)
+/** Whether a packet is one of the wired picture. Another encoding cannot be shown. */
+static inline bool c64_video_packet_is_wired(const uint8_t *packet, size_t size)
 {
-    return context->wifi_sender_ip ? from->sin_addr.s_addr == context->wifi_sender_ip : c64_source_on_wifi(context);
+    return size == C64_VIDEO_PACKET_SIZE && packet[10] == 0 && packet[11] == 0;
 }
 
 #endif // C64_INGEST_FILTER_H

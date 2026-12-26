@@ -5,7 +5,7 @@ if(NOT Python3_Interpreter_FOUND OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 add_executable(source_host source_host.c)
-target_link_libraries(source_host PRIVATE OBS::libobs pthread)
+target_link_libraries(source_host PRIVATE OBS::libobs pthread m)
 
 foreach(
   case
@@ -13,6 +13,7 @@ foreach(
   find_devices_keeps_the_wifi_stream
   a_silent_device_is_searched
   the_wifi_address_works_without_ident
+  no_packet_is_taken_for_one_of_the_other_link
 )
   add_test(
     NAME libobs_${case}

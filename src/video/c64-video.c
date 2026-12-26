@@ -1247,10 +1247,10 @@ void *c64_video_thread_func(void *data)
             }
 
             // The last packet of a Wi-Fi picture can have the size of a wired
-            // packet, so the encoding decides.
+            // packet, so the encoding decides, not the link that was asked for.
             const bool wifi = received > 0 && c64_wifi_video_is_packet(packet, (size_t)received);
-            if ((wifi || received == C64_VIDEO_PACKET_SIZE) &&
-                !c64_packet_on_active_link(context, wifi, from_handover)) {
+            const bool wired = received > 0 && c64_video_packet_is_wired(packet, (size_t)received);
+            if ((wifi || wired) && !c64_packet_on_active_link(context, wifi, from_handover)) {
                 continue;
             }
             if (wifi) {
@@ -1262,7 +1262,7 @@ void *c64_video_thread_func(void *data)
                 continue;
             }
 
-            if (received != C64_VIDEO_PACKET_SIZE) {
+            if (!wired) {
                 if (received > 0) {
                     os_atomic_inc_long(&context->debug_packets_dropped_size);
                 }

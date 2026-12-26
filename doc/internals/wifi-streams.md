@@ -152,6 +152,19 @@ until the sender is known to be the device. Two decisions are separate:
   accepted when its packets end with the stop. This sends nothing to the sender, and no picture is shown at that time anyway.
 - **Requests** go to that address only when it tells the same `unique_id`.
 
+### Packets of both streams
+
+The device can send over both links at once: during a change of the link, when a stop gets no answer, or when a stream
+of an earlier source is still running. A packet is therefore recognised by its content, not by the link that the source
+has asked for or by its sender:
+
+- **Picture.** A wired packet has 780 bytes and encoding 0, a Wi-Fi packet encoding 2. Any other packet is dropped.
+- **Sound.** A wired packet has 770 bytes. A packet of another length is a Wi-Fi packet. So is one of 770 bytes that
+  decodes to exactly its last byte (`c64_wifi_audio_is_packet`), which samples do not.
+
+`c64_packet_on_active_link` then lets only the packets of the link in use through. A Wi-Fi packet that does not decode is
+dropped, and for one in an unknown sound format the source plays silence.
+
 ### The previous device at another address
 
 Discovery or the user can replace the host by another address of the same device. The queue of previous devices

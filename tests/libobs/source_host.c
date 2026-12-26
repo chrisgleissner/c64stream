@@ -12,12 +12,14 @@ See <https://www.gnu.org/licenses/> for details.
  *   update                          apply the prepared settings to it
  *   click KEY                       press a button in Properties
  *   settings                        print all settings as one line of JSON
+ *   peak                            print the loudest sample since the last time
  *   close                           remove the source and wait until it is gone
  * Every command is answered with one line that starts with "= ". */
 #include <obs.h>
 #include <util/platform.h>
 #include <util/threading.h>
 
+#include <math.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +36,7 @@ static struct ui_task *g_tasks;
 static struct ui_task **g_tasks_end = &g_tasks;
 static pthread_mutex_t g_tasks_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_ui_thread;
+static volatile long g_peak;
 
 // The main thread is the UI thread. The plugin never waits for a task.
 static void queue_ui_task(obs_task_t run, void *param, bool wait)
@@ -105,6 +108,23 @@ static void set_value(obs_data_t *settings, const char *key, const char *type, c
     }
 }
 
+// What the source hands to the mixer.
+static void note_sound(void *param, obs_source_t *source, const struct audio_data *audio, bool muted)
+{
+    (void)param;
+    (void)source;
+    (void)muted;
+    for (int side = 0; side < 2; side++) {
+        const float *samples = (const float *)audio->data[side];
+        for (uint32_t i = 0; samples && i < audio->frames; i++) {
+            const long level = lrintf(fabsf(samples[i]) * 32768.0f);
+            if (level > os_atomic_load_long(&g_peak)) {
+                os_atomic_set_long(&g_peak, level);
+            }
+        }
+    }
+}
+
 static void click(obs_source_t *source, const char *key)
 {
     obs_properties_t *properties = obs_source_properties(source);
@@ -145,6 +165,7 @@ int main(int argc, char **argv)
             printf("= set\n");
         } else if (!strcmp(command, "create")) {
             source = obs_source_create("c64_source", "test", prepared, NULL);
+            obs_source_add_audio_capture_callback(source, note_sound, NULL);
             obs_source_inc_active(source);
             obs_source_inc_showing(source);
             printf("= created\n");
@@ -153,12 +174,15 @@ int main(int argc, char **argv)
             printf("= updated\n");
         } else if (!strcmp(command, "click")) {
             click(source, key);
+        } else if (!strcmp(command, "peak")) {
+            printf("= %ld\n", os_atomic_set_long(&g_peak, 0));
         } else if (!strcmp(command, "settings")) {
             obs_data_t *settings = obs_source_get_settings(source);
             printf("= %s\n", obs_data_get_json(settings));
             obs_data_release(settings);
         } else if (!strcmp(command, "close")) {
             const uint64_t started = os_gettime_ns();
+            obs_source_remove_audio_capture_callback(source, note_sound, NULL);
             obs_source_dec_showing(source);
             obs_source_dec_active(source);
             obs_source_remove(source);

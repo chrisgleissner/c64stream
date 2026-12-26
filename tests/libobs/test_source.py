@@ -8,14 +8,16 @@ Usage: test_source.py CASE SOURCE_HOST PLUGIN DATA_DIRECTORY
 """
 
 import os
+import random
 import shutil
+import struct
 import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Callable
 
-from lab import Device, Obs, now
+from lab import Device, Obs, now, pack_sound
 
 SKIPPED = 77
 WIRED_VIDEO = "ethernet video 127.0.0.1:11000"
@@ -124,8 +126,53 @@ def the_wifi_address_works_without_ident(obs: Obs) -> None:
     assert not [request for request in device.requests if request.address == device.wired and request.password]
 
 
+def no_packet_is_taken_for_one_of_the_other_link(obs: Obs) -> None:
+    """The device goes on sending over the link that the source has left. Its
+    packed sound has the length of a wired packet, and played as such it is noise
+    at full volume."""
+    noise = random.Random(1)
+    packed = b""
+    while len(packed) != 768:  # and the block number
+        level = noise.randint(8, 100)
+        packed = pack_sound([noise.randint(-level, level) for _ in range(768)])
+    device = Device("AAAA01", "127.0.0.2", wifi="127.0.0.3")
+    device.ignores_stops = True
+    device.wired_sound = struct.pack("<h", 200) * 384
+    device.wifi_sound = packed
+    device.receivers[("wifi", "audio")] = "127.0.0.1:11001"
+    device.receivers[("wifi", "video")] = "127.0.0.1:11000"
+    levels = {}
+
+    def listen(name: str, seconds: float) -> None:
+        obs.do("peak")
+        time.sleep(seconds)
+        levels[name] = int(obs.do("peak"))
+
+    obs.create(c64_host="127.0.0.3")
+    wait_for(lambda: WIRED_VIDEO in device.streams(), "stream over Ethernet")
+    listen("Ethernet while Wi-Fi packets arrive", 8)
+    obs.update(connection=2)
+    wait_for(lambda: any(":start_wifi" in request.path for request in device.requests), "start over Wi-Fi")
+    time.sleep(2)
+    listen("Wi-Fi while wired packets arrive", 5)
+    obs.update(connection=0)
+    listen("change to Ethernet", 8)
+    obs.update(connection=2)
+    time.sleep(3)
+    other = Device("BBBB02", "127.0.0.4")
+    other.delay = 3
+    other.wired_sound = device.wired_sound
+    obs.update(c64_host="127.0.0.4", connection=0)
+    listen("change to another device", 10)
+    print(levels)
+    # The resampler of OBS may go beyond a step of the level.
+    assert levels.pop("Wi-Fi while wired packets arrive") in range(1, 130), levels
+    assert all(level in range(200, 300) for level in levels.values()), levels
+    assert not any("does not know" in line for _, line in obs.log)
+
+
 CASES = [unsaved_settings_stay, find_devices_keeps_the_wifi_stream, a_silent_device_is_searched,
-         the_wifi_address_works_without_ident]
+         the_wifi_address_works_without_ident, no_packet_is_taken_for_one_of_the_other_link]
 
 
 def main() -> int:

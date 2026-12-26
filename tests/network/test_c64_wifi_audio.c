@@ -517,6 +517,62 @@ static void malformed_packets_are_refused(void)
     }
 }
 
+// Both streams can arrive during a change of the link, and a packed packet can
+// have the length of an Ethernet packet.
+static void packets_are_told_apart_by_their_content(void)
+{
+    enum { ETHERNET = 1, WIFI = 2 };
+    uint8_t packet[1500];
+    int16_t pairs[768];
+    uint32_t packed_sender = 0;
+    unsigned next;
+    unsigned packed = 0;
+    srand(3);
+    for (int i = 0; i < 20000; i++) {
+        const int level = 8 + rand() % 60;
+        for (int n = 0; n < 768; n++) {
+            pairs[n] = (int16_t)(rand() % (2 * level + 1) - level);
+        }
+        const size_t size = wifi_enc_sound(pairs, 0, (uint16_t)i, false, false, 0, packet, &next);
+        if (size == 770) {
+            packed_sender = 0; // the first packet that arrives, at any address
+            assert(c64_wifi_audio_is_packet(packet, size, ETHERNET, &packed_sender));
+            packed++;
+        }
+    }
+    assert(packed > 20);
+
+    // Samples: silence, noise and square waves of every level.
+    packed_sender = WIFI;
+    for (int i = 0; i < 30000; i++) {
+        const int level = 1 << (i % 16);
+        const int period = 20 + rand() % 200;
+        for (int n = 0; n < 384; n++) {
+            const int noise = (rand() * 2 + (rand() & 1)) % (2 * level) - level;
+            const int16_t value = (int16_t)(i % 3 == 0                    ? 0
+                                            : i % 3 == 1                  ? noise
+                                            : n / 2 % period < period / 2 ? level - 1
+                                                                          : -level);
+            packet[2 + 2 * n] = (uint8_t)value;
+            packet[3 + 2 * n] = (uint8_t)((uint16_t)value >> 8);
+        }
+        assert(!c64_wifi_audio_is_packet(packet, 770, ETHERNET, &packed_sender));
+    }
+    assert(packed_sender == WIFI);
+
+    // A format of a later firmware is known by the other lengths of its stream.
+    memset(packet, 0x55, sizeof(packet));
+    assert(c64_wifi_audio_is_packet(packet, 900, WIFI, &packed_sender));
+    assert(c64_wifi_audio_is_packet(packet, 770, WIFI, &packed_sender));
+    assert(!c64_wifi_audio_is_packet(packet, 770, ETHERNET, &packed_sender));
+    assert(c64_wifi_audio_is_packet(packet, 770, WIFI, &packed_sender));
+    // The Ethernet stream from the same address is recognised after a few packets.
+    packet[2] = 0;
+    assert(!c64_wifi_audio_is_packet(packet, 770, WIFI, &packed_sender));
+    packet[2] = 0x55;
+    assert(!c64_wifi_audio_is_packet(packet, 770, WIFI, &packed_sender));
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -535,5 +591,6 @@ int main(void)
     RUN_TEST(block_number_wraps);
     RUN_TEST(unknown_format_plays_silence);
     RUN_TEST(malformed_packets_are_refused);
+    RUN_TEST(packets_are_told_apart_by_their_content);
     return 0;
 }
