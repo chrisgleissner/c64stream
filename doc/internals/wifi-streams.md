@@ -58,20 +58,76 @@ A change of the link takes the path of a device switch (see
 [`device-switch.md`](device-switch.md#device-transition-srcc64-sourcec)): the receivers start again on the
 same ports, and a recording session goes on in the same folder.
 
+### States and events
+
+`active_link` is the state. The retry worker is the only thread that changes it. "Retry" is the retry of the
+video processor thread after a second without a picture, or of the worker while nothing runs (every 1 to 5 seconds).
+
+| State | Event | What happens | Next state |
+|---|---|---|---|
+| None | wired start accepted | receivers start | Ethernet |
+| None | wired start refused (`500`, `503`, `404` with a list) | Automatic: Wi-Fi start in the same run, unless Wi-Fi was refused a moment ago | Wi-Fi or None |
+| None | Wi-Fi start refused, or another receiver has it | status; Wi-Fi is asked again after 5 or 60 s. Automatic: Ethernet is next | None, retry |
+| None | a start gets no answer | it counts as this source's stream and is stopped; Automatic: Ethernet is next | None, retry |
+| None | nothing answers at the address | status "does not answer"; the other address is used once it is confirmed | None, retry |
+| Ethernet | the picture stops | retry on Ethernet; refused: as in None | Ethernet or Wi-Fi |
+| Ethernet | no picture for 4 s after an accepted start, the device answers | Automatic: Wi-Fi start; the wired stream is stopped after it | Wi-Fi, or Ethernet when Wi-Fi refuses |
+| Wi-Fi | the picture stops | retry over Wi-Fi; refused: status, Automatic: Ethernet is next | Wi-Fi or Ethernet |
+| Wi-Fi | no picture for 4 s after an accepted start, the device answers | Automatic: wired start; the Wi-Fi stream is stopped after it | Ethernet, or Wi-Fi when Ethernet refuses |
+| Wi-Fi | the try of Ethernet is due (10 to 320 s) | Automatic: wired start beside Wi-Fi; 60 packets within 1 s: change, otherwise stop it and plan the next try | Ethernet or Wi-Fi |
+| Wi-Fi | the sound is refused or gets no answer | the picture goes on; the sound is asked for again after 5, 10, 20 ... 320 s, not when another receiver has it | Wi-Fi |
+| Ethernet, Wi-Fi | the picture arrives, but the status or the next link says otherwise | after 5 s status and next link follow the running stream, and tries of Ethernet are planned again | the same |
+| any | the stop of an unused stream is not confirmed | again after 2, 4, 8, 16 and 32 s, then given up with a log line | the same |
+| Ethernet | 30 s, 5 min and 10 min of Ethernet, Automatic | confirm the known other address or start discovery | the same |
+| any | setting changed | Automatic keeps the running link and tries Ethernet at once; otherwise start over the chosen link | the chosen link |
+| any | another device selected | start over; the previous device is stopped by the queue in `c64-device-switch.c` | None |
+| any | source closed | no further start; the streams of this source are stopped | end |
+
+Everything above that waits for a time is in one place: `c64_link_plan_check` runs at the end of every run of
+the worker and sets `link_check_at_ns` to the earliest of these times, at least one second ahead. The
+processor thread reads only this value, so the link never causes more than one run a second.
+
+### Streams that this source has started
+
+`wifi_started` and `ethernet_started` are set before the request, because a start whose answer is lost may
+run. They are cleared when the device refuses the start, confirms the stop, or shows a list without a stream to
+this source. Before a stop, the list shows whether the stream still goes to this source, and only then it is
+stopped. A source that has only used Ethernet stops the wired streams without asking, because older firmware has no list.
+
+When a source is closed, the worker sends no further start, and the end of the source stops its streams. OBS
+waits for the request in progress (at most 1.5 s, or 3 s for the stop of a Wi-Fi stream) and then at most 1 s for each
+request: release of the keys, then the list or the two wired stops. After an unanswered list, no stop is sent. A device
+that accepts connections but does not answer therefore delays the end of a source by about 5 seconds at most.
+Previous devices that still wait for their stop add their own requests.
+
 ## The other address of the device
 
 When the configured address stops answering, the control requests go to another known address of the same
-device: the one its Wi-Fi packets came from, or one that discovery or the sender verification found.
+device: the one its Wi-Fi packets came from, or one that discovery or the sender verification found. With
+**Ethernet**, only the configured address is used.
 
-Discovery finds both addresses of most devices, but not those of a device with a password or in another
-subnet. No REST call names the Wi-Fi address while no Wi-Fi stream runs. When Ethernet has worked for
-5 seconds in Automatic and no other address is known, the plugin therefore starts the Wi-Fi sound, reads
-`source_ip` from `GET /v1/streams`, and stops the sound again. It does so once for each device, and again after
-300 seconds when Wi-Fi is not connected. It does nothing while another receiver has a Wi-Fi stream. The address is
-stored with the device.
+An address can belong to another device by now. `c64_link_is_our_device` therefore compares the hardware
+`unique_id` at that address with the one of the selected device, each time before the address is used. The
+question carries no password. A device with a password refuses `GET /v1/info` without it, and is then asked through
+its ident service (`json` to UDP port 64), which tells the `unique_id` to everybody. Nothing else goes to an
+address that is not confirmed: no password, stream start, key or script. The same check protects the change of the
+configured address when no wired picture arrives, the sender verification, and the stop of a previous device.
 
-A device whose Wi-Fi was not connected while the plugin streamed over Ethernet, and that is only known by the
-address of its unplugged wired port, cannot be reached.
+The `unique_id` of the selected device comes from its configured address while that answers, or from the
+profile that discovery has made.
+
+Discovery finds the other address and stores it with the device. It runs at the start of OBS, on **Find Devices**, and up
+to three times while Ethernet works and no other address is confirmed. It only reads: no stream is started to find an
+address. A Wi-Fi stream that runs anyway also tells its address in the stream list (`source_ip`).
+
+The other address stays unknown, and the stream cannot go on without the cable, when
+
+- the device was not connected to Wi-Fi while Ethernet worked;
+- its Wi-Fi address is in a network that discovery does not search;
+- it has a password, so discovery cannot recognise it, and it has not streamed over Wi-Fi in this session;
+- it does not tell a `unique_id`: the setting **Unique ID** is empty, or it has a password and its ident service is off.
+
+The status then says that the device does not answer, and that its Wi-Fi address can be entered as host.
 
 ## One receiver over Wi-Fi
 
@@ -81,9 +137,7 @@ alone: the status names its address, and **Take Over Wi-Fi Stream** is the only 
 permission is for the receiver that is shown and for one attempt. A change of the device, the connection or the
 receiver ends it.
 
-A stream that another receiver has taken from this source is not taken back. Before a stop, the list shows
-whether the stream still goes to this source, and only then it is stopped. A device that does not answer the
-list gets no stop, so the end of a source waits for one request at most.
+A stream that another receiver has taken from this source is not taken back.
 
 The device ends the running stream before it starts the new one. When a take-over is refused and the list shows
 that the other receiver has lost its stream, the status says so.
@@ -138,10 +192,12 @@ lines that start with `CONNECTION:`, each written once per change.
   also after a restart; a gap or a late packet is no restart.
 - `tests/network/test_c64_stream_link.c`: every change of the choice, on a simulated clock.
 - `tests/network/test_c64_link_control.c`: the requests against a fake device: refusals, old firmware,
-  another receiver, take-over and its failure, restarts, missing answers, learning the address, trying
-  Ethernet, no flood of requests.
+  another receiver, take-over and its failure, restarts, missing answers, the identity of another address,
+  repeated stops, closing after any request. On a simulated clock: the number of requests after every kind of
+  refusal and in pseudo-random sequences of events, and the recovery after them.
+- `tests/network/test_c64_device_scan_hermetic.c`: the `unique_id` is read without the password.
 - `tests/network/test_c64_link_properties.c`: visibility, defaults and saved values in the properties.
 - `tests/script/fuzz/fuzz_wifi_stream.c`: both decoders and the parser of the stream list.
 - `tests/e2e/scenarios/ntsc_wifi`, `pal_wifi_mono_loss` and `ntsc_link_change`: OBS with a mock device that
-  streams over Wi-Fi, loses packets, and has its cable pulled and plugged in again. In the last one the wired address stops
-  answering, and discovery does not find the Wi-Fi address.
+  streams over Wi-Fi, loses packets, and has its cable pulled and plugged in again. In the last one the wired address
+  stops answering, and the stream goes on at the address that discovery has found.

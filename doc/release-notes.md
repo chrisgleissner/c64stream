@@ -5,10 +5,12 @@
 - Streams over Wi-Fi: a device without an Ethernet connection streams picture and sound over Wi-Fi when its
   firmware supports it. **Connection** (Automatic, Ethernet, Wi-Fi) chooses the connection. Automatic, the default, uses
   Ethernet when the device can be reached over it, goes to Wi-Fi when the cable is pulled, and goes back when it is
-  plugged in again. For this, the device must have been connected to Wi-Fi while it streamed over Ethernet.
+  plugged in again. For this, device discovery must have found the Wi-Fi address of the device.
 - **Connection in use** shows the connection of the running stream, or why there is none.
 - Options for Wi-Fi: sound channels, sample rate, frame interval and palette.
 - Lost sound over Wi-Fi is filled with similar sound, so sound and picture stay together.
+- The password of a device is no longer sent to other hosts that send video to OBS. A device with a password is
+  recognised at its other address through its **Ultimate Ident Service**.
 - The answers of the device to REST commands are no longer written to the standard output of OBS.
 
 ## 1.2.1

@@ -190,7 +190,8 @@ leaves from is not always the one it was addressed on (the wired stream leaves f
 an Ultimate 64 Elite was seen streaming from Wi-Fi under packet loss). For a stream over Wi-Fi,
 `GET /v1/streams` names the sender, see [`wifi-streams.md`](wifi-streams.md). When a started
 stream produces no video while the ingest filter keeps rejecting one sender, the retry worker
-asks both addresses for their `/v1/info` `unique_id` (`c64_try_adopt_rejected_sender`). Only the
+compares the `unique_id` at both addresses (`c64_try_adopt_rejected_sender`), without sending the
+password to the sender, see [`wifi-streams.md`](wifi-streams.md#the-other-address-of-the-device). Only the
 same physical device is accepted (`learned_peer_ip`) and its address is stored as the profile's
 `peer_host`; any other sender stays dropped.
 
