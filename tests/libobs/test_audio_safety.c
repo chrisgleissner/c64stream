@@ -460,7 +460,8 @@ static void changes_of_the_link(void)
 }
 
 /* Wired tones of 1,067 Hz and 1,333 Hz. One packet in 15 and in 3 begins like
- * Wi-Fi sound, and those of the second one are valid Wi-Fi packets. */
+ * Wi-Fi sound. Those of the second one follow its format to the last byte, and
+ * only their length of 770 bytes says that they are none. */
 static const struct {
     int peak;
     int period;
@@ -484,17 +485,15 @@ static void a_loud_wired_tone_loses_no_packet(void)
     struct c64_wifi_audio_block block;
     for (int i = 0; i < 4; i++) {
         const int late = i / 2;
-        int both = 0;
         set_up();
         g_expected = late ? 0 : kTones[i % 2].peak;
         set_link(late ? C64_LINK_WIFI : C64_LINK_ETHERNET, LISTED);
         for (unsigned n = 0; n < COUNT; n++) {
             tick();
             send_from(0, packet, loud_tone_packet(packet, n, kTones[i % 2].peak, kTones[i % 2].period));
-            both += c64_wifi_audio_decode(packet, sizeof(packet), &block);
+            assert(!c64_wifi_audio_decode(packet, sizeof(packet), &block));
         }
         stop_threads();
-        assert(i % 2 == 0 || both >= COUNT / 3);
         // The first two only confirm that a stream begins.
         assert(os_atomic_load_long(&g_heard) == (late ? 0 : COUNT - 2));
         assert(g_ctx->audio_refused == 0 && g_ctx->audio_timeline.packets_lost == 0);
