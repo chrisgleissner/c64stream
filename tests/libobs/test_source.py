@@ -131,11 +131,11 @@ def the_wifi_address_works_without_ident(obs: Obs) -> None:
 
 def no_packet_is_taken_for_one_of_the_other_link(obs: Obs) -> None:
     """The device goes on sending over the link that the source has left. Its
-    packed sound has the length of a wired packet, and played as such it is noise
-    at full volume. So is the other data that it sends to the sound port."""
+    packed sound is one byte longer than a wired packet, and played as such it is
+    noise at full volume. So is the other data that it sends to the sound port."""
     noise = random.Random(1)
     packed = b""
-    while len(packed) != 768:  # and the block number
+    while len(packed) != 769:  # and the block number
         level = noise.randint(8, 100)
         packed = pack_sound([noise.randint(-level, level) for _ in range(768)])
     device = Device("AAAA01", "127.0.0.2", wifi="127.0.0.3")
@@ -182,7 +182,7 @@ def one_address_for_both_links_is_enough(obs: Obs) -> None:
     device = Device("AAAA01", "127.0.0.2", wifi="127.0.0.2")
     device.ignores_stops = True
     device.wired_sound = struct.pack("<h", 200) * 384
-    while len(device.wifi_sound) != 768:
+    while len(device.wifi_sound) != 769:
         level = noise.randint(8, 100)
         device.wifi_sound = pack_sound([noise.randint(-level, level) for _ in range(768)])
     levels = []
