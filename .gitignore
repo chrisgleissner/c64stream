@@ -128,6 +128,7 @@ tests/e2e/results-archive/
 # ----------------------------------------
 # Python cache for tools
 tools/__pycache__/
+tests/libobs/__pycache__/
 
 # FlameGraph and test-patterns installed by helper scripts
 tools/FlameGraph/

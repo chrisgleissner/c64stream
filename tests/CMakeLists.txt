@@ -16,6 +16,7 @@ add_subdirectory(script)
 add_subdirectory(e2e)
 add_subdirectory(filter)
 add_subdirectory(network)
+add_subdirectory(libobs)
 
 # Every locale defines the en-US keys with the same placeholders.
 find_package(Python3 COMPONENTS Interpreter)
