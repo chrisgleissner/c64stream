@@ -215,8 +215,9 @@ The device sends each stream to one receiver over Ethernet and to one over Wi-Fi
 The source never does that by itself. It reads `GET /v1/streams` directly before every start, wired ones
 included, and once after it, because the two requests are not one step.
 
-- A stream of the other link that goes to the ports of the next start was left by a program that was killed. It is ended first,
-  and the list is read again.
+- An earlier run of this source that was killed can have left a stream of the other link at the ports of the next start. It is
+  ended first, and the list is read again. This needs its destination to be an address of this computer with ports that the source
+  has bound, so no other program can be its receiver. A stream to any other address or port is left alone.
 - The ports of the next stream are bound before its start. When another program has them, the running stream goes on.
 - A link is in use when its picture or sound goes to another address or port than those of this source. A bus trace over
   Ethernet counts too, because a wired picture ends it.

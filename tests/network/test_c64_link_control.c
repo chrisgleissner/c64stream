@@ -170,6 +170,13 @@ const c64_device_t *test_profile_by_host(const char *host)
 static struct sockaddr_in g_wired_port;
 
 static uint32_t g_taken_port; // another program has it
+static bool g_address_is_foreign;
+
+bool c64_owns_udp_port(const char *ip, uint32_t port)
+{
+    assert(!strcmp(ip, "192.0.2.10") && port >= 21000 && port <= 21011);
+    return !g_address_is_foreign;
+}
 
 socket_t c64_create_udp_socket(uint32_t port, bool *port_in_use)
 {
@@ -1106,6 +1113,41 @@ static void a_stream_of_the_other_link_at_our_ports_is_ended(void)
     assert(fake_wifi_logged(&g_device, "audio:stop") == 1);
     assert(g_ctx->active_link == C64_LINK_WIFI && sound_from(FAKE_WIFI_IP) == C64_SOUND_PACKED);
     assert(g_ctx->sound_from_ns > os_gettime_ns() + 3 * S);
+    tear_down();
+}
+
+// Only the address of this computer with ports that no other program has is ours.
+static void a_stream_of_another_client_is_not_ended_for_its_port(void)
+{
+    static const char *const others[][2] = {
+        {"192.0.2.20:21000", "192.0.2.20:21001"}, // the same ports of another computer
+        {"192.0.2.10:21002", "192.0.2.10:21003"}, // another program on this computer
+        {VIDEO_DEST, "192.0.2.20:21001"},         // the picture is ours, the sound is not
+        {VIDEO_DEST, AUDIO_DEST},                 // our destination is not this computer
+    };
+    for (int i = 0; i < 4; i++) {
+        set_up();
+        g_address_is_foreign = i == 3;
+        fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_VIDEO, others[i][0]);
+        fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, others[i][1]);
+        assert(start_streams());
+        assert(g_ctx->active_link == C64_LINK_ETHERNET);
+        stop_streams();
+        assert(fake_wifi_logged(&g_device, "video:stop_wifi") == (i == 2));
+        assert(fake_wifi_logged(&g_device, "audio:stop_wifi") == 0);
+        assert(receives(FAKE_WIFI, FAKE_AUDIO, others[i][1]));
+        g_address_is_foreign = false;
+        tear_down();
+    }
+
+    // Another program on this computer has our ports: no request at all.
+    set_up();
+    g_taken_port = 21001;
+    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_VIDEO, VIDEO_DEST);
+    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, AUDIO_DEST);
+    assert(!c64_link_start_video(g_ctx, HOST, 64, VIDEO_DEST, AUDIO_DEST));
+    assert(fake_wifi_logged(&g_device, "PUT") == 0);
+    g_taken_port = 0;
     tear_down();
 }
 
@@ -2596,6 +2638,7 @@ int main(void)
     RUN_TEST(one_address_for_both_links_is_enough);
     RUN_TEST(a_port_that_is_taken_leaves_the_stream_alone);
     RUN_TEST(a_stream_of_the_other_link_at_our_ports_is_ended);
+    RUN_TEST(a_stream_of_another_client_is_not_ended_for_its_port);
     RUN_TEST(an_unknown_format_is_not_played);
     RUN_TEST(a_list_that_is_gone_is_a_fault);
     RUN_TEST(only_the_listed_sender_is_heard);

@@ -549,6 +549,28 @@ socket_t c64_create_udp_socket(uint32_t port, bool *port_in_use)
     return sock;
 }
 
+bool c64_owns_udp_port(const char *ip, uint32_t port)
+{
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+#ifdef _WIN32
+    // Another program can have the port at this one address beside the caller's socket.
+    address.sin_port = htons((uint16_t)port);
+#else
+    (void)port; // bound for all addresses, so nobody else has it
+#endif
+    if (inet_pton(AF_INET, ip, &address.sin_addr) != 1) {
+        return false;
+    }
+    const socket_t sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock == INVALID_SOCKET_VALUE) {
+        return false;
+    }
+    const bool local = bind(sock, (struct sockaddr *)&address, sizeof(address)) == 0;
+    close(sock);
+    return local;
+}
+
 // Quick connectivity test with moderate timeout (for async retry tasks)
 // Waits for a non-blocking connect() to finish. Returns >0 when the socket is
 // writable (check SO_ERROR for the outcome), 0 on timeout and <0 on error.

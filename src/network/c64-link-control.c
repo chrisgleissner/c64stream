@@ -697,9 +697,23 @@ static bool c64_link_hold_ports(struct c64_source *context, const char *video_de
     return true;
 }
 
-// Ends a stream of the other link that goes to the ports of the next start: only
-// a program that was killed, or this source with other ports, can have left it.
-// Its late packets must not be read as those of the new stream. Returns whether
+// Whether a destination is a port of this computer. The caller has bound it, so no
+// other program receives there.
+static bool c64_link_is_our_port(const char *destination)
+{
+    char ip[C64_STREAM_DEST_MAX];
+    const char *port = strrchr(destination, ':');
+    if (!port) {
+        return false;
+    }
+    snprintf(ip, sizeof(ip), "%.*s", (int)(port - destination), destination);
+    return c64_owns_udp_port(ip, (uint32_t)atoi(port + 1));
+}
+
+// Ends a stream of the other link that goes to the ports of the next start: an
+// earlier run of this source that was killed, or the source with other ports, has
+// left it. A stream to any other address or port is left alone.
+// Late packets must not be read as those of the new stream. Returns whether
 // it sent requests, so that the list has to be read again.
 static bool c64_link_clear_ports(struct c64_source *context, const c64_rest_stream_t *streams, size_t count, bool wifi,
                                  const char *video_dest, const char *audio_dest)
@@ -708,8 +722,8 @@ static bool c64_link_clear_ports(struct c64_source *context, const c64_rest_stre
     for (size_t i = 0; i < count; i++) {
         found |= streams[i].wifi != wifi && c64_link_goes_to(&streams[i], video_dest, audio_dest);
     }
-    if (!found || c64_link_is_group(video_dest)) {
-        return false;
+    if (!found || !c64_link_is_our_port(video_dest) || !c64_link_is_our_port(audio_dest)) {
+        return false; // also for a group
     }
     C64_LOG_INFO("" LINK_LOG_PREFIX " ending an earlier %s stream to the ports of this source",
                  wifi ? "Ethernet" : "Wi-Fi");
