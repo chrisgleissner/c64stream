@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## 1.3.0
 
 - Streams over Wi-Fi: a device without an Ethernet connection streams picture and sound over Wi-Fi when its
   firmware supports it. **Connection** (Automatic, Ethernet, Wi-Fi) chooses the connection. Automatic, the default, uses
