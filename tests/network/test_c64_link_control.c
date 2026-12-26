@@ -374,6 +374,27 @@ static void take_over_works_beside_running_ethernet(void)
     tear_down();
 }
 
+static void a_source_on_wifi_leaves_the_wired_streams_alone(void)
+{
+    set_up_with(C64_CONNECTION_WIFI);
+    FAKE_SET(&g_device, wifi_status, 503);
+    assert(!start_streams());
+    assert(!c64_link_stops_ethernet(g_ctx));
+    FAKE_SET(&g_device, wifi_status, 200);
+    g_ctx->stream_link.wifi_retry_at_ns = 0;
+    assert(start_streams());
+    assert(!c64_link_stops_ethernet(g_ctx));
+    tear_down();
+
+    set_up(); // Automatic stops a wired stream that an earlier session left behind
+    assert(c64_link_stops_ethernet(g_ctx));
+    start_on_wifi();
+    assert(!c64_link_stops_ethernet(g_ctx));
+    g_ctx->ethernet_started = true;
+    assert(c64_link_stops_ethernet(g_ctx));
+    tear_down();
+}
+
 static void only_the_own_stream_is_stopped(void)
 {
     set_up_with(C64_CONNECTION_WIFI);
@@ -846,6 +867,7 @@ int main(void)
     RUN_TEST(receive_only_source_sends_nothing);
     RUN_TEST(stream_of_another_receiver_is_not_taken_silently);
     RUN_TEST(take_over_works_beside_running_ethernet);
+    RUN_TEST(a_source_on_wifi_leaves_the_wired_streams_alone);
     RUN_TEST(only_the_own_stream_is_stopped);
     RUN_TEST(silent_ethernet_changes_to_wifi_without_a_gap);
     RUN_TEST(silent_ethernet_stays_when_wifi_is_refused);

@@ -440,6 +440,12 @@ void c64_link_stop_wifi_streams(c64_rest_client_t *client, const char *video_des
     }
 }
 
+bool c64_link_stops_ethernet(const struct c64_source *context)
+{
+    return context->ethernet_started ||
+           (!context->wifi_started && context->stream_link.connection != C64_CONNECTION_WIFI);
+}
+
 void c64_link_stop_wifi(struct c64_source *context)
 {
     if (context->wifi_started) {

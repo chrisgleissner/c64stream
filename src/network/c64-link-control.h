@@ -50,6 +50,9 @@ bool c64_link_start_video(struct c64_source *context, const char *host, uint32_t
 bool c64_link_start_audio(struct c64_source *context, const char *host, uint32_t control_port, const char *audio_dest);
 /* Stops the stream of the link that is not in use. */
 void c64_link_stop_unused(struct c64_source *context, const char *host, uint32_t control_port);
+/* Whether to stop the wired streams with the source. A source that only uses
+ * Wi-Fi leaves them to whoever started them. */
+bool c64_link_stops_ethernet(const struct c64_source *context);
 /* Stops the Wi-Fi stream of this source, but not one that another receiver has
  * taken over. */
 void c64_link_stop_wifi(struct c64_source *context);

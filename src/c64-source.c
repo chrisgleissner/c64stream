@@ -2788,9 +2788,10 @@ static void c64_abort_stream_start(struct c64_source *context)
     } else if (context->rest_client) {
         c64_rest_release_all(context->rest_client);
     }
-    if (context->ethernet_started || !context->wifi_started) {
+    if (c64_link_stops_ethernet(context)) {
         c64_stream_control(context, false, 0, NULL);
         c64_stream_control(context, false, 1, NULL);
+        context->ethernet_started = false;
     }
     c64_link_stop_wifi(context);
     c64_link_stopped(context);
@@ -2812,9 +2813,9 @@ static void c64_stop_streaming_to(struct c64_source *context, const char *host, 
     } else if (context->rest_client) {
         c64_rest_release_all(context->rest_client);
     }
-    const bool wifi_only = context->wifi_started && !context->ethernet_started;
+    const bool stop_ethernet = c64_link_stops_ethernet(context);
     c64_link_stop_wifi(context);
-    if (!wifi_only && !c64_stream_control_stop_all_to(context, host, control_port)) {
+    if (stop_ethernet && !c64_stream_control_stop_all_to(context, host, control_port)) {
         C64_LOG_WARNING("Remote stream stop failed for %s", host);
     }
     c64_link_stopped(context);
