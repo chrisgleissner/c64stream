@@ -71,7 +71,12 @@ typedef struct {
     size_t phase_end;
     bool retry_unmatched_only;
     bool startup_retry;
-    bool address_only; // see c64_device_scan_address_async
+    // Search for one device (c64_device_find_address): only its unique_id is
+    // looked for, and nothing is registered or selected.
+    const char *wanted_id;
+    const char *known_address; // the address that is already known
+    const volatile bool *cancel;
+    char found_address[C64_DEVICE_HOST_MAX];
     // Sized from the host count when the job is started; see
     // c64_device_scan_worker_count().
     size_t worker_count;
@@ -460,8 +465,11 @@ bool c64_device_fetch_unique_id(const char *host, uint16_t port, uint16_t ident_
     const CURLcode code = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    double connected_s = 0.0;
+    curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME, &connected_s);
     curl_easy_cleanup(curl);
-    if (code == CURLE_OK && (status == 401 || status == 403)) {
+    // The ident service also answers when the web service is switched off.
+    if ((code != CURLE_OK && connected_s <= 0.0) || (code == CURLE_OK && (status == 401 || status == 403))) {
         return ident_unique_id(host, ident_port, out, out_size);
     }
     return code == CURLE_OK && status == 200 && read_unique_id(body.data, out, out_size);
@@ -552,8 +560,29 @@ static scan_probe_result_t scan_probe_host(const char *host, uint16_t port, uint
     return SCAN_PROBE_MATCH;
 }
 
+static void scan_match_wanted(scan_job_t *job, const char *host)
+{
+    char unique_id[64];
+    char id[C64_DEVICE_ID_MAX];
+    if (!strcmp(host, job->known_address) ||
+        !c64_device_fetch_unique_id(host, job->port, job->control_port, C64_SCAN_TIMEOUT_MS, unique_id,
+                                    sizeof(unique_id)) ||
+        !c64_device_id_from_host(id, sizeof(id), unique_id, NULL) || strcmp(id, job->wanted_id) != 0) {
+        return;
+    }
+    pthread_mutex_lock(&job->mutex);
+    if (!job->found_address[0]) {
+        snprintf(job->found_address, sizeof(job->found_address), "%s", host);
+    }
+    pthread_mutex_unlock(&job->mutex);
+}
+
 static void scan_one_host(scan_job_t *job, const char *host, size_t host_index)
 {
+    if (job->wanted_id) {
+        scan_match_wanted(job, host);
+        return;
+    }
     // An address already on file for some device is retried before being given
     // up on. Under the 48-worker fan-out a slower interface (Wi-Fi on a
     // multi-homed unit) intermittently times out /v1/info or the control-port
@@ -615,6 +644,7 @@ static void *scan_worker(void *opaque)
         pthread_mutex_lock(&job->mutex);
         const size_t index = job->next < job->phase_end ? job->next++ : job->phase_end;
         bool already_matched = false;
+        const bool found = job->found_address[0] != '\0';
         if (job->retry_unmatched_only && index < job->phase_end) {
             for (size_t i = 0; i < job->result_count; i++) {
                 if (job->results[i].host_index == index) {
@@ -624,7 +654,7 @@ static void *scan_worker(void *opaque)
             }
         }
         pthread_mutex_unlock(&job->mutex);
-        if (index >= job->phase_end) {
+        if (index >= job->phase_end || found || (job->cancel && os_atomic_load_bool(job->cancel))) {
             return NULL;
         }
         if (os_gettime_ns() >= job->deadline_ns) {
@@ -758,7 +788,7 @@ static void apply_scan_results(scan_job_t *job, char *auto_select_device_id, siz
         // even alongside other devices on the network -- see selected_host.
         if (host_matched_device_id[0]) {
             snprintf(auto_select_device_id, auto_select_device_id_size, "%s", host_matched_device_id);
-        } else if (applied_count == 1 && !job->address_only) {
+        } else if (applied_count == 1) {
             snprintf(auto_select_device_id, auto_select_device_id_size, "%s", sole_device_id);
         }
     }
@@ -1216,7 +1246,7 @@ static scan_job_t *build_scan_job(struct c64_source *context, uint16_t port)
     return job;
 }
 
-static bool c64_device_scan_async_inner(struct c64_source *context, bool startup_retry, bool address_only)
+static bool c64_device_scan_async_inner(struct c64_source *context, bool startup_retry)
 {
     if (!context) {
         return false;
@@ -1228,7 +1258,6 @@ static bool c64_device_scan_async_inner(struct c64_source *context, bool startup
     pthread_mutex_init(&job->mutex, NULL);
     job->deadline_ns = os_gettime_ns() + C64_SCAN_OVERALL_TIMEOUT_NS;
     job->startup_retry = startup_retry;
-    job->address_only = address_only;
     job->source = context->source ? obs_source_get_ref(context->source) : NULL;
     job->context = context;
     pthread_t thread;
@@ -1243,17 +1272,12 @@ static bool c64_device_scan_async_inner(struct c64_source *context, bool startup
 
 bool c64_device_scan_async(struct c64_source *context)
 {
-    return c64_device_scan_async_inner(context, false, false);
-}
-
-bool c64_device_scan_address_async(struct c64_source *context)
-{
-    return c64_device_scan_async_inner(context, false, true);
+    return c64_device_scan_async_inner(context, false);
 }
 
 bool c64_device_scan_startup_async(struct c64_source *context)
 {
-    return c64_device_scan_async_inner(context, true, false);
+    return c64_device_scan_async_inner(context, true);
 }
 
 bool c64_device_scan_sync(struct c64_source *context, uint16_t port)
@@ -1271,4 +1295,34 @@ bool c64_device_scan_sync(struct c64_source *context, uint16_t port)
      * so blocking here (bounded by the deadline above) is safe. */
     scan_main(job);
     return true;
+}
+
+bool c64_device_find_address(const char *device_id, const char *known_address, uint16_t control_port,
+                             const volatile bool *cancel, char *out, size_t out_size)
+{
+    scan_job_t *job = calloc(1, sizeof(*job));
+    if (!job) {
+        return false;
+    }
+    job->port = C64_SCAN_DEFAULT_PORT;
+    job->control_port = control_port;
+    job->wanted_id = device_id;
+    job->known_address = known_address;
+    job->cancel = cancel;
+    snprintf(job->selected_host, sizeof(job->selected_host), "%s", known_address);
+    struct in_addr address;
+    job->include_loopback_subnet = inet_pton(AF_INET, known_address, &address) == 1 &&
+                                   ((ntohl(address.s_addr) >> 24) == 127);
+    scan_add_local_subnets(job);
+    // A silent address costs the timeout of the ident service as well.
+    job->worker_count = c64_device_scan_worker_count(job->count + job->count / 2, C64_SCAN_OVERALL_TIMEOUT_NS);
+    pthread_mutex_init(&job->mutex, NULL);
+    job->deadline_ns = os_gettime_ns() + C64_SCAN_OVERALL_TIMEOUT_NS;
+    job->phase_end = job->count;
+    scan_run_phase(job);
+    pthread_mutex_destroy(&job->mutex);
+    const bool found = job->found_address[0] != '\0';
+    snprintf(out, out_size, "%s", job->found_address);
+    free(job);
+    return found;
 }

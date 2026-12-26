@@ -510,10 +510,16 @@ struct c64_source {
     uint64_t sound_retry_wait_ns;
     uint64_t stop_retry_at_ns; // next stop of a stream that is not used, 0 for none
     int stop_attempts;
-    uint64_t other_address_at_ns; // next search for the other address of the device, 0 for none
-    int other_address_searches;
-    bool other_address_confirmed; // a known one belongs to this device
-    long wired_start_status;      // HTTP status that refused the last wired start, 0 for none
+    // Search for another address of a device that has stopped answering.
+    pthread_t address_search_thread;
+    bool address_search_valid;           // the thread has to be joined
+    volatile bool address_search_active; // it runs
+    volatile bool address_search_cancel;
+    int address_searches_left; // until the device answers again
+    uint64_t address_search_at_ns;
+    uint64_t address_search_wait_ns;
+    uint64_t peer_check_at_ns; // next check of the known other address of a device without a picture
+    long wired_start_status;   // HTTP status that refused the last wired start, 0 for none
     // Streams that may run for this source: noted before the start, cleared
     // once the device has confirmed the stop.
     bool wifi_started; // on wifi_host
@@ -524,7 +530,6 @@ struct c64_source {
     // Address that control requests go to while the configured one does not
     // answer, empty otherwise. Under config_mutex.
     char link_host[64];
-    char link_identity[64]; // identity that link_host has shown; kept for the stop of that device
     uint64_t stream_rest_demoted_until_ns;
     volatile long rest_rebuild_pending;
     // Set for the whole of c64_start_streaming, which leaves `streaming` false
@@ -539,6 +544,7 @@ struct c64_source {
     // so it can be stopped with its own client after the new device started.
     char device_transition_password[256];
     uint64_t device_transition_rest_demoted_until_ns;
+    char device_transition_identity[64]; // id of the previous device, empty while unknown
     // The next start belongs to a device switch: skip the proactive stop of
     // the new device, which only matters for a stale stream from an earlier
     // session and would add two round trips to the switch.

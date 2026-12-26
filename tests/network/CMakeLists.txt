@@ -429,17 +429,23 @@ if(UNIX)
 endif()
 add_test(NAME c64_wifi_start COMMAND test_c64_wifi_start)
 
-# Link control and the real REST client against an in-process fake device
+# Retry worker, link control and the real REST client against an in-process fake device
 # (fake_wifi_device.h).
 add_executable(
   test_c64_link_control
   test_c64_link_control.c
   ${CMAKE_SOURCE_DIR}/src/device/c64-device.c
   ${CMAKE_SOURCE_DIR}/src/network/c64-link-control.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-retry.c
   ${CMAKE_SOURCE_DIR}/src/network/c64-rest-client.c
   ${CMAKE_SOURCE_DIR}/src/network/c64-stream-control.c
   ${CMAKE_SOURCE_DIR}/src/network/c64-stream-link.c
   ${CMAKE_SOURCE_DIR}/src/util/c64-file.c
+)
+# The profiles of the user are not part of the test.
+set_source_files_properties(
+  ${CMAKE_SOURCE_DIR}/src/network/c64-link-control.c
+  PROPERTIES COMPILE_DEFINITIONS c64_device_registry_find_by_host=test_profile_by_host
 )
 # The test advances the clock itself to simulate minutes.
 target_compile_definitions(test_c64_link_control PRIVATE os_gettime_ns=test_gettime_ns os_sleep_ms=test_sleep_ms)

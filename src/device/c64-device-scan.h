@@ -65,9 +65,11 @@ void c64_device_scan_apply_results_for_test(const c64_device_t *devices, const s
  * context->device_discovery_in_progress before calling; completion clears it
  * and requests a properties refresh. */
 bool c64_device_scan_async(struct c64_source *context);
-/* Looks for the other address of the selected device. Never selects another
- * device. */
-bool c64_device_scan_address_async(struct c64_source *context);
+/* Searches the local networks for another address of one device than the known
+ * one, by its id. Blocks for up to the scan deadline; `cancel` ends it early.
+ * Neither the registry nor a source is changed. */
+bool c64_device_find_address(const char *device_id, const char *known_address, uint16_t control_port,
+                             const volatile bool *cancel, char *out, size_t out_size);
 /* Startup variant: after the initial sweep, retries only silent hosts once so
  * network interfaces that come up with OBS are still discovered. */
 bool c64_device_scan_startup_async(struct c64_source *context);

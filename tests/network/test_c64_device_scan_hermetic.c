@@ -372,13 +372,15 @@ static bool test_identity_is_read_without_the_password(void)
         const char *product; // of the ident service, NULL when it is off
         const char *text;
         bool other_address;
+        bool web_off; // the web service is switched off
         bool known;
     } cases[] = {
-        {"C64 Ultimate", NULL, false, true},
-        {"C64 Ultimate", NULL, true, true},
-        {"C64 Ultimate", "someone else's", false, false}, // the answer to another question
-        {"Printer", NULL, false, false},
-        {NULL, NULL, false, false},
+        {"C64 Ultimate", NULL, false, false, true},
+        {"C64 Ultimate", NULL, true, false, true},
+        {"C64 Ultimate", NULL, false, true, true},
+        {"C64 Ultimate", "someone else's", false, false, false}, // the answer to another question
+        {"Printer", NULL, false, false, false},
+        {NULL, NULL, false, false, false},
     };
     char unique_id[64];
     fake_device_t open_device = {.mode = FAKE_REPLY, .status = 200, .body = C64U_INFO};
@@ -404,6 +406,9 @@ static bool test_identity_is_read_without_the_password(void)
         if (ident.product) {
             CHECK(pthread_create(&ident.thread, NULL, ident_main, &ident) == 0);
         }
+        if (cases[i].web_off) {
+            fake_stop(&fake);
+        }
         const uint64_t start = os_gettime_ns();
         const bool known =
             c64_device_fetch_unique_id("127.0.0.1", fake.http_port, ident.port, 1000, unique_id, sizeof(unique_id));
@@ -412,7 +417,9 @@ static bool test_identity_is_read_without_the_password(void)
             pthread_join(ident.thread, NULL);
         }
         close(ident.sock);
-        fake_stop(&fake);
+        if (!cases[i].web_off) {
+            fake_stop(&fake);
+        }
         CHECK(known == cases[i].known);
         CHECK(!known || strcmp(unique_id, "5D0464") == 0);
         CHECK(elapsed_ms < C64_IDENT_TIMEOUT_MS + 1000);
@@ -601,6 +608,7 @@ static bool test_reachability_any_port(void)
     CHECK(!c64_test_connectivity_any("192.0.2.1", ports, 2, 250)); // TEST-NET-1, never answers
     CHECK(os_gettime_ns() - start < 1000ULL * 1000000ULL);
     CHECK(!c64_test_connectivity_any("name.invalid", ports, 2, 250));
+    CHECK(!c64_test_connectivity_any("255.255.255.255", ports, 2, 250)); // refused at once, without a connection
     return true;
 }
 

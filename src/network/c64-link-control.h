@@ -28,6 +28,12 @@ bool c64_link_apply_settings(struct c64_source *context, obs_data_t *settings);
 
 /* Any thread: the address for control requests. */
 void c64_link_control_host(struct c64_source *context, char *host, size_t host_size);
+/* Any thread: the id of the device at the configured address, empty while it
+ * is unknown. */
+void c64_link_identity(struct c64_source *context, char *identity, size_t size);
+/* Asks a device that has just started over Ethernet for its identity, once.
+ * Without it, no other address can be used later. */
+void c64_link_note_identity(struct c64_source *context);
 /* Whether the device at this address has the identity of the configured one.
  * Asks without the password. Nothing that carries the password may go to an
  * address other than the configured one before. */
@@ -43,16 +49,16 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
 /* Tries Ethernet beside the running Wi-Fi stream. Returns true when its
  * picture arrives and the stream should start again over Ethernet. */
 bool c64_link_probe_ethernet(struct c64_source *context);
-/* Whether discovery should look for the other address of the device now: while
- * Ethernet works, a few times for each device, unless a known one is confirmed. */
-bool c64_link_search_due(struct c64_source *context);
 /* Whether the picture arrives over the link in use and goes to video_dest. */
 bool c64_link_stream_is_healthy(const struct c64_source *context, const char *video_dest);
 /* The device did not answer: the wait for the picture begins with the next
  * start that it accepts. */
 void c64_link_unanswered(struct c64_source *context);
-/* The same, when nothing at all answers at the address. */
+/* The same, when nothing at all answers at the known addresses. Searches the
+ * local networks for the device in the background. */
 void c64_link_no_answer(struct c64_source *context);
+/* Ends that search and waits for it. */
+void c64_link_end_search(struct c64_source *context);
 /* Whether the sound arrives over Wi-Fi, so that only the picture has to start
  * again. */
 bool c64_link_wifi_sound_arrives(const struct c64_source *context);

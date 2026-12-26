@@ -4,7 +4,8 @@
 #include <string.h>
 
 bool c64_stop_queue_add(c64_stop_queue_t *queue, const char *host, uint32_t control_port, const char *password,
-                        uint64_t rest_demoted_until_ns, char *dropped_host, size_t dropped_host_size)
+                        uint64_t rest_demoted_until_ns, const char *identity, char *dropped_host,
+                        size_t dropped_host_size)
 {
     if (dropped_host && dropped_host_size) {
         dropped_host[0] = '\0';
@@ -32,6 +33,7 @@ bool c64_stop_queue_add(c64_stop_queue_t *queue, const char *host, uint32_t cont
     snprintf(entry->password, sizeof(entry->password), "%s", password ? password : "");
     entry->rest_demoted_until_ns = rest_demoted_until_ns;
     entry->attempts = 0;
+    snprintf(entry->identity, sizeof(entry->identity), "%s", identity ? identity : "");
     entry->wifi_host[0] = '\0';
     entry->wifi_only = false;
     if (slot == queue->count) {
@@ -41,13 +43,12 @@ bool c64_stop_queue_add(c64_stop_queue_t *queue, const char *host, uint32_t cont
 }
 
 void c64_stop_queue_set_wifi(c64_stop_queue_t *queue, const char *host, uint32_t control_port, const char *wifi_host,
-                             const char *wifi_identity, const char *video_dest, const char *audio_dest, bool wifi_only)
+                             const char *video_dest, const char *audio_dest, bool wifi_only)
 {
     for (size_t i = 0; queue && host && i < queue->count; i++) {
         c64_stop_entry_t *entry = &queue->entries[i];
         if (!strcmp(entry->host, host) && entry->control_port == control_port) {
             snprintf(entry->wifi_host, sizeof(entry->wifi_host), "%s", wifi_host);
-            snprintf(entry->wifi_identity, sizeof(entry->wifi_identity), "%s", wifi_identity);
             snprintf(entry->wifi_video_dest, sizeof(entry->wifi_video_dest), "%s", video_dest);
             snprintf(entry->wifi_audio_dest, sizeof(entry->wifi_audio_dest), "%s", audio_dest);
             entry->wifi_only = wifi_only;
@@ -55,18 +56,12 @@ void c64_stop_queue_set_wifi(c64_stop_queue_t *queue, const char *host, uint32_t
     }
 }
 
-bool c64_stop_queue_cancel(c64_stop_queue_t *queue, const char *host, uint32_t control_port)
+bool c64_stop_entry_is_device(const c64_stop_entry_t *entry, const char *host, const char *used, const char *identity,
+                              uint32_t control_port)
 {
-    if (!queue || !host) {
-        return false;
-    }
-    for (size_t i = 0; i < queue->count; i++) {
-        if (!strcmp(queue->entries[i].host, host) && queue->entries[i].control_port == control_port) {
-            c64_stop_queue_remove_at(queue, i);
-            return true;
-        }
-    }
-    return false;
+    return entry->control_port == control_port &&
+           (!strcmp(entry->host, host) || (used[0] && !strcmp(entry->wifi_host, used)) ||
+            (identity[0] && !strcmp(entry->identity, identity)));
 }
 
 void c64_stop_queue_remove_at(c64_stop_queue_t *queue, size_t index)

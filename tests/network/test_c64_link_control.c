@@ -6,14 +6,17 @@ Licensed under the GNU General Public License v2.0 or later.
 See <https://www.gnu.org/licenses/> for details.
 */
 
-/* Streams over Ethernet and Wi-Fi: the link control with the real REST client
- * against an in-process fake device (fake_wifi_device.h). */
+/* Streams over Ethernet and Wi-Fi: the retry worker (c64-retry.c) and the link
+ * control with the real REST client against an in-process fake device
+ * (fake_wifi_device.h). */
 
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 
 #include "c64-link-control.h"
+#include "c64-retry.h"
+#include "device/c64-device.h"
 #include "device/c64-device-scan.h"
 #include "c64-ingest-filter.h"
 #include "c64-rest-client.h"
@@ -76,7 +79,11 @@ static char g_reachable[128]; // addresses that answer, separated by spaces
 static char g_foreign[64];    // address that another device has now
 static bool g_no_identity;    // no device tells its identity
 static int g_identity_questions;
+static const char *g_profile_id; // the discovered device at HOST, NULL for none
 static int g_searches;
+static char g_found[64];    // address that a search finds, empty for none
+static bool g_search_hangs; // a search lasts until it is cancelled
+static void (*g_during_search)(void);
 
 void c64_schedule_retry_task(struct c64_source *context, const char *reason)
 {
@@ -118,6 +125,37 @@ bool c64_device_fetch_unique_id(const char *host, uint16_t port, uint16_t ident_
     return !g_no_identity && strstr(g_reachable, host) != NULL;
 }
 
+bool c64_test_connectivity(const char *host, uint32_t port)
+{
+    (void)port;
+    return strstr(g_reachable, host) != NULL;
+}
+
+bool c64_device_find_address(const char *device_id, const char *known_address, uint16_t control_port,
+                             const volatile bool *cancel, char *out, size_t out_size)
+{
+    assert(!strcmp(device_id, "abcdef") && !strcmp(known_address, HOST) && control_port == 64);
+    g_searches++;
+    while (g_search_hangs && !os_atomic_load_bool(cancel)) {
+        os_sleep_ms_real(1);
+    }
+    if (g_during_search) {
+        g_during_search();
+    }
+    snprintf(out, out_size, "%s", g_found);
+    return g_found[0] != '\0';
+}
+
+// Named so for c64-link-control.c in CMakeLists.txt: the real one reads files of
+// the user.
+const c64_device_t *test_profile_by_host(const char *host)
+{
+    static c64_device_t profile;
+    snprintf(profile.id, sizeof(profile.id), "%s", g_profile_id ? g_profile_id : "");
+    snprintf(profile.host, sizeof(profile.host), "%s", HOST);
+    return g_profile_id && !strcmp(host, HOST) ? &profile : NULL;
+}
+
 const char *obs_module_text(const char *key)
 {
     return key;
@@ -132,6 +170,10 @@ static void set_up_with(c64_connection_t connection)
 {
     assert(fake_wifi_start(&g_device));
     g_scheduled = g_refreshes = g_legacy_calls = g_identity_questions = g_searches = 0;
+    g_profile_id = NULL;
+    g_found[0] = '\0';
+    g_search_hangs = false;
+    g_during_search = NULL;
     g_foreign[0] = '\0';
     g_no_identity = false;
     snprintf(g_reachable, sizeof(g_reachable), "%s", HOST);
@@ -143,6 +185,10 @@ static void set_up_with(c64_connection_t connection)
     g_ctx->rest_client = c64_rest_client_create(url, NULL);
     assert(g_ctx->rest_client);
     snprintf(g_ctx->ip_address, sizeof(g_ctx->ip_address), "%s", HOST);
+    snprintf(g_ctx->hostname, sizeof(g_ctx->hostname), "%s", HOST);
+    snprintf(g_ctx->obs_ip_address, sizeof(g_ctx->obs_ip_address), "192.0.2.10");
+    g_ctx->video_port = 21000;
+    g_ctx->audio_port = 21001;
     g_ctx->control_port = 64;
     g_ctx->frame_interval_ns = 20000000ULL;
     g_ctx->expected_peer_ip_set = true;
@@ -161,6 +207,7 @@ static void set_up(void)
 
 static void tear_down(void)
 {
+    c64_link_end_search(g_ctx);
     c64_rest_client_destroy(g_ctx->rest_client);
     pthread_mutex_destroy(&g_ctx->config_mutex);
     pthread_mutex_destroy(&g_ctx->palette_mutex);
@@ -230,42 +277,70 @@ static void stop_streams(void)
     g_ctx->streaming = false;
 }
 
-// One run of the retry worker, with the steps of c64_run_retry.
+// --- What the retry worker uses from the source. ---
+
+void c64_refresh_resolved_ip(struct c64_source *context)
+{
+    (void)context;
+}
+
+void c64_refresh_obs_ip(struct c64_source *context)
+{
+    (void)context;
+}
+
+void c64_rebuild_rest_client(struct c64_source *context)
+{
+    (void)context;
+}
+
+bool c64_take_pending_device_transition(struct c64_source *context)
+{
+    (void)context;
+    return false;
+}
+
+void c64_process_previous_device_stops(struct c64_source *context)
+{
+    (void)context;
+}
+
+void c64_schedule_peer_stream_failover(struct c64_source *context)
+{
+    (void)context;
+}
+
+void c64_try_adopt_rejected_sender(struct c64_source *context, const char *configured_ip, uint64_t now_ns)
+{
+    (void)context;
+    (void)configured_ip;
+    (void)now_ns;
+}
+
+// As c64_start_streaming, without the sockets.
+bool c64_start_streaming(struct c64_source *context)
+{
+    char host[64];
+    c64_link_control_host(context, host, sizeof(host));
+    if (!strstr(g_reachable, host)) {
+        c64_link_stopped(context);
+        c64_link_no_answer(context);
+        context->streaming = false;
+        return false;
+    }
+    const bool started = c64_link_start_video(context, host, 64, VIDEO_DEST, AUDIO_DEST);
+    context->streaming = context->streaming || started;
+    if (started && c64_link_start_audio(context, host, 64, AUDIO_DEST)) {
+        return true;
+    }
+    stop_streams();
+    return false;
+}
+
+// One run of the retry worker, as in c64_async_retry_task.
 static void worker(void)
 {
-    const bool probe_only = g_ctx->link_probe_wanted != 0;
-    char host[64];
-    c64_link_select_host(g_ctx);
-    c64_link_control_host(g_ctx, host, sizeof(host));
-    bool again = c64_link_update(g_ctx, host, VIDEO_DEST, AUDIO_DEST);
-    again = c64_link_probe_ethernet(g_ctx) || again;
-    bool done = false;
-    if (!again) {
-        c64_link_retry_sound(g_ctx, host, 64, AUDIO_DEST);
-        g_searches += c64_link_search_due(g_ctx);
-        done = probe_only && c64_link_stream_is_healthy(g_ctx, VIDEO_DEST);
-    }
-    if (!done && !os_atomic_load_bool(&g_ctx->retry_shutting_down)) {
-        const bool fresh = again || !g_ctx->streaming;
-        if (!strstr(g_reachable, host)) {
-            if (fresh) {
-                c64_link_stopped(g_ctx);
-                g_ctx->streaming = false;
-            }
-            c64_link_no_answer(g_ctx);
-        } else {
-            const bool started = c64_link_start_video(g_ctx, host, 64, VIDEO_DEST, AUDIO_DEST);
-            g_ctx->streaming = g_ctx->streaming || started;
-            const bool sound =
-                started && (c64_link_wifi_sound_arrives(g_ctx) || c64_link_start_audio(g_ctx, host, 64, AUDIO_DEST));
-            if (fresh && !sound) {
-                stop_streams();
-            }
-        }
-    }
-    if (!os_atomic_load_bool(&g_ctx->retry_shutting_down)) {
-        c64_link_stop_unused(g_ctx);
-    }
+    c64_retry_run(g_ctx);
     c64_link_plan_check(g_ctx);
 }
 
@@ -1149,7 +1224,7 @@ static void other_address_of_the_device_is_used_while_needed(void)
     g_ctx->expected_peer_alt_ip_set = true;
     inet_pton(AF_INET, FAKE_WIFI_IP, (void *)&g_ctx->expected_peer_alt_ip);
     assert(!c64_link_select_host(g_ctx));
-    snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "abcdef");
+    g_profile_id = "abcdef";
 
     snprintf(g_reachable, sizeof(g_reachable), "%s", FAKE_WIFI_IP); // cable pulled
     assert(c64_link_select_host(g_ctx));
@@ -1188,27 +1263,24 @@ static void an_address_is_used_only_with_the_identity_of_the_device(void)
         char host[64];
         switch (i) {
         case 0: // the profile names the device
-            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "abcdef");
+            g_profile_id = "abcdef";
             break;
         case 1: // the same, and the address went to another device
-            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "abcdef");
+            g_profile_id = "abcdef";
             snprintf(g_foreign, sizeof(g_foreign), "%s", FAKE_WIFI_IP);
             break;
         case 2: // the profile was entered by hand, which says nothing about the device
-            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "192-0-2-20");
+            g_profile_id = "192-0-2-20";
             break;
         case 3: // the same, but the device has told its identity over Ethernet
         case 4: // and the address went to another device
-            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "192-0-2-20");
+            g_profile_id = "192-0-2-20";
             assert(start_streams());
-            g_advanced_ns += 31 * S;
-            g_ctx->last_video_packet_time = os_gettime_ns();
-            snprintf(g_reachable, sizeof(g_reachable), "%s %s", HOST, FAKE_WIFI_IP);
-            assert(!c64_link_search_due(g_ctx)); // the known address is confirmed: no search
+            c64_link_note_identity(g_ctx);
             snprintf(g_foreign, sizeof(g_foreign), "%s", i == 4 ? FAKE_WIFI_IP : "");
             break;
         case 5: // the device does not tell its identity
-            snprintf(g_ctx->active_device_id, sizeof(g_ctx->active_device_id), "abcdef");
+            g_profile_id = "abcdef";
             g_no_identity = true;
             break;
         }
@@ -1259,54 +1331,119 @@ static void a_device_that_does_not_answer_is_told(void)
     tear_down();
 }
 
-// The search for the other address: discovery while Ethernet works, a few
-// times, without a request that starts or stops a stream.
-static void the_other_address_is_searched_without_side_effects(void)
+static void wait_for_the_search(void)
+{
+    while (os_atomic_load_bool(&g_ctx->address_search_active)) {
+        os_sleep_ms_real(1);
+    }
+}
+
+// The worker while nothing answers, every five seconds. Returns the number of
+// searches.
+static int stay_silent_for(int seconds)
+{
+    const int before = g_searches;
+    for (int second = 0; second < seconds; second += 5) {
+        g_advanced_ns += 5 * S;
+        os_atomic_set_long(&g_ctx->link_probe_wanted, 0);
+        worker();
+        wait_for_the_search();
+    }
+    return g_searches - before;
+}
+
+// A healthy wired stream causes one question for the identity and no search.
+// A device that has stopped answering is searched, with growing pauses.
+static void only_a_silent_device_is_searched(void)
 {
     static const struct {
         c64_connection_t connection;
-        const char *alias;
-        bool foreign;
         bool no_identity;
+        int questions;
         int searches;
     } cases[] = {
-        {C64_CONNECTION_AUTOMATIC, NULL, false, false, 3},
-        {C64_CONNECTION_AUTOMATIC, FAKE_WIFI_IP, false, false, 0}, // known and confirmed
-        {C64_CONNECTION_AUTOMATIC, FAKE_WIFI_IP, true, false, 3},  // known, but it is another device
-        {C64_CONNECTION_AUTOMATIC, NULL, false, true, 0},          // nothing to recognise the device by
-        {C64_CONNECTION_ETHERNET, NULL, false, false, 0},
-        {C64_CONNECTION_WIFI, NULL, false, false, 0},
+        {C64_CONNECTION_AUTOMATIC, false, 1, 10},
+        {C64_CONNECTION_AUTOMATIC, true, 1, 0}, // nothing to recognise the device by
+        {C64_CONNECTION_ETHERNET, false, 0, 0},
+        {C64_CONNECTION_WIFI, false, 1, 0},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         set_up_with(cases[i].connection);
-        snprintf(g_reachable, sizeof(g_reachable), "%s %s", HOST, FAKE_WIFI_IP);
-        snprintf(g_foreign, sizeof(g_foreign), "%s", cases[i].foreign ? FAKE_WIFI_IP : "");
         g_no_identity = cases[i].no_identity;
-        if (cases[i].alias) {
-            set_alias(cases[i].alias);
-        }
-        assert(start_streams());
-        c64_link_plan_check(g_ctx);
+        assert(stay_silent_for(0) == 0);
+        g_reachable[0] = '\0';
+        assert(stay_silent_for(60) == 0); // it has not answered since it was chosen
+        snprintf(g_reachable, sizeof(g_reachable), "%s", HOST);
+        worker();
+        assert(g_ctx->streaming);
         fake_wifi_clear_log(&g_device);
-        int early = 0;
-        for (int second = 0; second < 3600; second++) {
-            g_advanced_ns += S;
-            g_ctx->last_video_packet_time = g_ctx->last_audio_packet_time = os_gettime_ns();
-            g_ctx->device_discovery_in_progress = second < 60; // the one at startup
-            const int before = g_scheduled;
-            c64_link_request_probe_if_due(g_ctx, os_gettime_ns());
-            if (g_scheduled != before) {
-                worker();
-            }
-            early = second < 60 ? g_searches : early;
+        run_for(3600, true);
+        assert(fake_wifi_requests(&g_device) == 0 && g_searches == 0);
+        assert(g_identity_questions == cases[i].questions);
+
+        g_reachable[0] = '\0';
+        const int early = stay_silent_for(60);
+        assert(early == (cases[i].searches ? 3 : 0)); // at once, then after 10 and 20 s
+        assert(early + stay_silent_for(7200) == cases[i].searches);
+        assert(fake_wifi_requests(&g_device) == 0);
+        if (cases[i].searches) {
+            // An answer allows new searches.
+            snprintf(g_reachable, sizeof(g_reachable), "%s", HOST);
+            worker();
+            g_reachable[0] = '\0';
+            assert(stay_silent_for(60) == 3);
         }
-        assert(early == 0 && g_searches == cases[i].searches);
-        assert(cases[i].connection != C64_CONNECTION_ETHERNET || g_identity_questions == 0);
-        assert(g_identity_questions <= 6);
-        assert(fake_wifi_logged(&g_device, "PUT") == 0);
         tear_down();
     }
+}
 
+static void choose_another_device(void)
+{
+    pthread_mutex_lock(&g_ctx->config_mutex);
+    snprintf(g_ctx->ip_address, sizeof(g_ctx->ip_address), "192.0.2.30");
+    pthread_mutex_unlock(&g_ctx->config_mutex);
+}
+
+// The address that a search finds serves the stream after its identity was
+// checked. The search changes nothing else, and closing does not wait for it.
+static void a_found_address_is_used(void)
+{
+    for (int i = 0; i < 4; i++) {
+        set_up();
+        worker();
+        FAKE_SET(&g_device, wired_status, 503);
+        snprintf(g_reachable, sizeof(g_reachable), "%s", FAKE_WIFI_IP);
+        snprintf(g_found, sizeof(g_found), "%s", FAKE_WIFI_IP);
+        g_during_search = i == 1 ? choose_another_device : NULL;
+        g_search_hangs = i == 3;
+        worker();
+        if (i == 3) {
+            c64_link_end_search(g_ctx);
+        }
+        wait_for_the_search();
+        assert(g_searches == 1 && !g_ctx->link_host[0]);
+        if (i == 1) {
+            assert(!g_ctx->wifi_sender_ip); // it is not an address of that device
+            tear_down();
+            continue;
+        }
+        if (i == 2) { // another device has the address meanwhile
+            snprintf(g_foreign, sizeof(g_foreign), "%s", FAKE_WIFI_IP);
+        }
+        fake_wifi_clear_log(&g_device);
+        worker();
+        if (i == 2) {
+            assert(!g_ctx->link_host[0] && fake_wifi_requests(&g_device) == 0);
+        } else {
+            assert(!strcmp(g_ctx->link_host, FAKE_WIFI_IP) && !strcmp(g_ctx->ip_address, HOST));
+            assert(status_is(C64_LINK_STATUS_WIFI) && receives(FAKE_WIFI, FAKE_VIDEO, VIDEO_DEST));
+        }
+        tear_down();
+    }
+}
+
+static void a_wifi_stream_tells_the_address(void)
+{
     // A running Wi-Fi stream tells the address, and the device its identity, so
     // the address can be used when the configured one stops answering.
     set_up();
@@ -1336,8 +1473,6 @@ static void a_failed_stop_is_repeated(void)
         FAKE_SET(&g_device, wired_status, 200);
         g_ctx->stream_link.next = C64_LINK_ETHERNET;
         assert(start_streams());
-        g_ctx->other_address_confirmed = true;
-        g_ctx->other_address_at_ns = 0;
         switch (i) {
         case 0:
             FAKE_SET(&g_device, stop_status, 500);
@@ -1747,7 +1882,7 @@ static void a_change_restarts_only_the_stream_it_concerns(void)
     assert(apply(0, "mono", 48000, 1, false));
     assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     c64_link_plan_check(g_ctx);
-    assert(g_ctx->link_check_at_ns); // the search for the other address
+    assert(!g_ctx->link_check_at_ns); // nothing to do for a wired stream
     assert(apply(1, "mono", 48000, 1, false));
     assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     c64_link_plan_check(g_ctx);
@@ -1958,7 +2093,9 @@ int main(void)
     RUN_TEST(other_address_of_the_device_is_used_while_needed);
     RUN_TEST(an_address_is_used_only_with_the_identity_of_the_device);
     RUN_TEST(a_device_that_does_not_answer_is_told);
-    RUN_TEST(the_other_address_is_searched_without_side_effects);
+    RUN_TEST(only_a_silent_device_is_searched);
+    RUN_TEST(a_found_address_is_used);
+    RUN_TEST(a_wifi_stream_tells_the_address);
     RUN_TEST(a_failed_stop_is_repeated);
     RUN_TEST(a_start_without_an_answer_is_stopped);
     RUN_TEST(closing_ends_every_sequence_of_requests);

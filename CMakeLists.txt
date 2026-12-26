@@ -221,6 +221,7 @@ target_sources(
     src/network/c64-network-buffer.c
     src/network/c64-protocol.c
     src/network/c64-link-control.c
+    src/network/c64-retry.c
     src/network/c64-stream-control.c
     src/network/c64-stream-link.c
     src/network/c64-wifi-video.c

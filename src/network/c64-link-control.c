@@ -31,11 +31,11 @@ See <https://www.gnu.org/licenses/> for details.
 #define C64_LINK_MAX_STREAMS 8
 // Bound of each request for the identity of a device.
 #define C64_LINK_IDENTITY_TIMEOUT_MS 1000L
-// Time from the start of the wired stream to the search for the other address,
-// between two searches, and their number for one device.
-#define C64_LINK_SEARCH_AFTER_NS (30ULL * 1000000000ULL)
-#define C64_LINK_SEARCH_AGAIN_NS (300ULL * 1000000000ULL)
-#define C64_LINK_SEARCHES 3
+// Searches for another address of a device that has stopped answering: this
+// many until it answers again, with a growing time from one to the next.
+#define C64_LINK_SEARCHES 10
+#define C64_LINK_SEARCH_PAUSE_MIN_NS (10ULL * 1000000000ULL)
+#define C64_LINK_SEARCH_PAUSE_MAX_NS (320ULL * 1000000000ULL)
 // The worker looks at the link at most this often without another reason, and
 // this often while the status does not fit the running stream.
 #define C64_LINK_CHECK_MIN_NS 1000000000ULL
@@ -243,24 +243,28 @@ static bool c64_link_learn_identity(struct c64_source *context)
     return current;
 }
 
-// The identity that another address has to show, empty while unknown. Call with
-// config_mutex held.
-static void c64_link_expected_identity(const struct c64_source *context, char *expected, size_t size)
+void c64_link_identity(struct c64_source *context, char *identity, size_t size)
 {
-    if (context->device_identity[0]) {
-        snprintf(expected, size, "%s", context->device_identity);
-        return;
-    }
-    // The profile of a discovered device is named after its identity. One that
-    // was entered by hand is named after its address, which proves nothing.
-    snprintf(expected, size, "%s", context->active_device_id);
-    const char *const hosts[2] = {context->hostname, context->ip_address};
-    for (size_t i = 0; i < 2; i++) {
-        char placeholder[sizeof(context->active_device_id)];
-        if (c64_device_id_from_host(placeholder, sizeof(placeholder), NULL, hosts[i]) &&
-            !strcmp(placeholder, expected)) {
-            expected[0] = '\0';
+    char hosts[2][64];
+    pthread_mutex_lock(&context->config_mutex);
+    snprintf(identity, size, "%s", context->device_identity);
+    snprintf(hosts[0], sizeof(hosts[0]), "%s", context->hostname);
+    snprintf(hosts[1], sizeof(hosts[1]), "%s", context->ip_address);
+    pthread_mutex_unlock(&context->config_mutex);
+    // Until the device has told it, the profile that discovery made of this
+    // address. The selected profile may name another device than the address.
+    for (size_t i = 0; i < 2 && !identity[0]; i++) {
+        const c64_device_t *profile = c64_device_registry_find_by_host(hosts[i]);
+        if (c64_device_profile_is_identified(profile)) {
+            snprintf(identity, size, "%s", profile->id);
         }
+    }
+}
+
+void c64_link_note_identity(struct c64_source *context)
+{
+    if (context->stream_link.connection == C64_CONNECTION_AUTOMATIC && c64_link_active(context) == C64_LINK_ETHERNET) {
+        (void)c64_link_learn_identity(context);
     }
 }
 
@@ -268,9 +272,7 @@ bool c64_link_is_our_device(struct c64_source *context, const char *address)
 {
     char expected[sizeof(context->device_identity)];
     char identity[sizeof(expected)];
-    pthread_mutex_lock(&context->config_mutex);
-    c64_link_expected_identity(context, expected, sizeof(expected));
-    pthread_mutex_unlock(&context->config_mutex);
+    c64_link_identity(context, expected, sizeof(expected));
     return expected[0] && c64_link_read_identity(context, address, identity, sizeof(identity)) &&
            !strcmp(identity, expected);
 }
@@ -316,9 +318,6 @@ bool c64_link_select_host(struct c64_source *context)
     }
     pthread_mutex_lock(&context->config_mutex);
     snprintf(context->link_host, sizeof(context->link_host), "%.63s", use);
-    if (use[0]) {
-        c64_link_expected_identity(context, context->link_identity, sizeof(context->link_identity));
-    }
     pthread_mutex_unlock(&context->config_mutex);
     return true;
 }
@@ -358,9 +357,72 @@ void c64_link_unanswered(struct c64_source *context)
     context->link_started_ns = 0;
 }
 
+static void *c64_link_search_main(void *opaque)
+{
+    struct c64_source *context = opaque;
+    char identity[sizeof(context->device_identity)];
+    char configured[sizeof(context->ip_address)];
+    char found[64];
+    c64_link_identity(context, identity, sizeof(identity));
+    pthread_mutex_lock(&context->config_mutex);
+    snprintf(configured, sizeof(configured), "%s", context->ip_address);
+    pthread_mutex_unlock(&context->config_mutex);
+    struct in_addr address;
+    if (identity[0] &&
+        c64_device_find_address(identity, configured, (uint16_t)context->control_port, &context->address_search_cancel,
+                                found, sizeof(found)) &&
+        inet_pton(AF_INET, found, &address) == 1) {
+        pthread_mutex_lock(&context->config_mutex);
+        if (!strcmp(context->ip_address, configured) && !os_atomic_load_long(&context->link_device_changed)) {
+            C64_LOG_INFO("" LINK_LOG_PREFIX " found the device at %s", found);
+            context->wifi_sender_ip = address.s_addr;
+        }
+        pthread_mutex_unlock(&context->config_mutex);
+    }
+    os_atomic_set_bool(&context->address_search_active, false);
+    return NULL;
+}
+
+void c64_link_end_search(struct c64_source *context)
+{
+    if (context->address_search_valid) {
+        os_atomic_set_bool(&context->address_search_cancel, true);
+        pthread_join(context->address_search_thread, NULL);
+        context->address_search_valid = false;
+    }
+}
+
+// The device has stopped answering at every known address. It may still be
+// connected over Wi-Fi.
+static void c64_link_search_address(struct c64_source *context)
+{
+    const uint64_t now = os_gettime_ns();
+    if (context->stream_link.connection != C64_CONNECTION_AUTOMATIC || !context->address_searches_left ||
+        os_atomic_load_bool(&context->address_search_active)) {
+        return;
+    }
+    if (now < context->address_search_at_ns || c64_link_closing(context)) {
+        return;
+    }
+    c64_link_end_search(context); // the one before has ended by itself
+    context->address_search_at_ns = now + context->address_search_wait_ns;
+    if (context->address_search_wait_ns < C64_LINK_SEARCH_PAUSE_MAX_NS) {
+        context->address_search_wait_ns *= 2;
+    }
+    os_atomic_set_bool(&context->address_search_cancel, false);
+    os_atomic_set_bool(&context->address_search_active, true);
+    context->address_searches_left--;
+    if (pthread_create(&context->address_search_thread, NULL, c64_link_search_main, context) == 0) {
+        context->address_search_valid = true;
+    } else {
+        os_atomic_set_bool(&context->address_search_active, false);
+    }
+}
+
 void c64_link_no_answer(struct c64_source *context)
 {
     c64_link_unanswered(context);
+    c64_link_search_address(context);
     if (context->stream_link.connection != C64_CONNECTION_ETHERNET) {
         c64_link_set_status(context, C64_LINK_STATUS_NO_ANSWER, 0);
     }
@@ -395,12 +457,11 @@ static void c64_link_started(struct c64_source *context, c64_link_t active)
     }
     os_atomic_set_long(&context->active_link, active);
     c64_stream_link_started(&context->stream_link, active, now);
+    context->address_searches_left = C64_LINK_SEARCHES;
+    context->address_search_at_ns = 0;
+    context->address_search_wait_ns = C64_LINK_SEARCH_PAUSE_MIN_NS;
     if (active == C64_LINK_ETHERNET) {
         c64_link_set_sound_refused(context, false);
-        if (!context->other_address_at_ns && !context->other_address_confirmed &&
-            context->other_address_searches < C64_LINK_SEARCHES) {
-            context->other_address_at_ns = now + C64_LINK_SEARCH_AFTER_NS;
-        }
     }
     c64_link_set_status(context, c64_link_running_status(active), 0);
 }
@@ -440,9 +501,9 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
     if (device_changed || settings_changed) {
         c64_stream_link_reset(link, connection);
         if (device_changed) {
-            context->other_address_at_ns = 0;
-            context->other_address_searches = 0;
-            context->other_address_confirmed = false;
+            os_atomic_set_bool(&context->address_search_cancel, true); // it is for the previous device
+            context->address_searches_left = 0;
+            context->peer_check_at_ns = 0;
         }
         if (!context->streaming || active == C64_LINK_NONE) {
             return false;
@@ -935,36 +996,6 @@ bool c64_link_probe_ethernet(struct c64_source *context)
     return arrived;
 }
 
-bool c64_link_search_due(struct c64_source *context)
-{
-    const uint64_t now = os_gettime_ns();
-    if (!context->other_address_at_ns || now < context->other_address_at_ns ||
-        c64_link_active(context) != C64_LINK_ETHERNET || context->stream_link.connection != C64_CONNECTION_AUTOMATIC) {
-        return false;
-    }
-    if (context->device_discovery_in_progress || !c64_link_picture_arrives(context, C64_LINK_ARRIVING_NS)) {
-        context->other_address_at_ns = now + C64_LINK_SEARCH_AFTER_NS;
-        return false;
-    }
-    context->other_address_searches++;
-    context->other_address_at_ns = context->other_address_searches < C64_LINK_SEARCHES ? now + C64_LINK_SEARCH_AGAIN_NS
-                                                                                       : 0;
-    // Discovery recognises the other address by the identity.
-    if (!c64_link_learn_identity(context)) {
-        return false;
-    }
-    char known[3][64];
-    const size_t count = c64_link_other_addresses(context, known);
-    for (size_t i = 0; i < count; i++) {
-        if (c64_link_is_our_device(context, known[i])) {
-            context->other_address_confirmed = true;
-            context->other_address_at_ns = 0;
-            return false;
-        }
-    }
-    return !c64_link_closing(context);
-}
-
 static void c64_link_plan(uint64_t *next, uint64_t at_ns)
 {
     if (at_ns && (!*next || at_ns < *next)) {
@@ -978,12 +1009,11 @@ void c64_link_plan_check(struct c64_source *context)
     const c64_link_t active = c64_link_active(context);
     uint64_t next = 0;
     if (context->streaming && active != C64_LINK_NONE) {
-        const bool automatic = context->stream_link.connection == C64_CONNECTION_AUTOMATIC;
         if (active == C64_LINK_WIFI) {
-            c64_link_plan(&next, automatic ? context->stream_link.probe_at_ns : 0);
+            c64_link_plan(&next, context->stream_link.connection == C64_CONNECTION_AUTOMATIC
+                                     ? context->stream_link.probe_at_ns
+                                     : 0);
             c64_link_plan(&next, context->sound_retry_at_ns);
-        } else if (automatic) {
-            c64_link_plan(&next, context->other_address_at_ns);
         }
         c64_link_plan(&next, context->stop_retry_at_ns);
         if (os_atomic_load_long(&context->link_status) != (long)c64_link_running_status(active) ||
