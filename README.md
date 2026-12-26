@@ -153,6 +153,8 @@ If you are using Windows Firewall and block all incoming connections, you may ha
 New-NetFirewallRule -DisplayName "C64 Stream" -Direction Inbound -Protocol UDP -LocalPort 11000,11001 -RemoteAddress 192.168.1.64 -Action Allow
 ```
 
+Streams over Wi-Fi go to the ports 11010 (Video) and 11011 (Audio), always 10 above the configured ones. If you use them, set `-LocalPort 11000,11001,11010,11011` and `-RemoteAddress 192.168.1.64,192.168.1.65`, with the Ethernet and the Wi-Fi address of the device.
+
 #### Windows (ARM64)
 
 1. Download and unzip the ARM64 build of OBS Studio:
@@ -334,7 +336,7 @@ Instead of typing a host/IP every time, the plugin keeps a small **device regist
 - **Delete Device:** Removes the selected device from the list (does not affect the physical device).
 - **Find Devices (C64 Stream 1.2.0+):** Above the **Device** drop-down, scans the local network for devices. The button label switches to **Finding Devices...** while a scan is running. If it cannot find a device, enter its IP address manually in **C64U Host** instead.
 
-Each entry shows the device's IP in parentheses, e.g. `u64 (192.168.1.13)`; devices that require a password are additionally marked, e.g. `c64u (192.168.1.167, Password)`. If one Ultimate answers on both Ethernet and Wi-Fi, it is listed once. Video and audio may arrive from a different address of the device than the one you selected (over Ethernet, for example, when you entered its Wi-Fi address); C64 Stream asks the sender for its hardware ID, without sending the password, and accepts it if it is the same device, so entering the Wi-Fi address in **C64U Host** works too. If the device does not tell its ID, for example because it has a network password and its **Ultimate Ident Service** is off, C64 Stream stops and restarts the stream once and accepts the sender if its packets end with the stop.
+Each entry shows the device's IP in parentheses, e.g. `u64 (192.168.1.13)`; devices that require a password are additionally marked, e.g. `c64u (192.168.1.167, Password)`. If one Ultimate answers on both Ethernet and Wi-Fi, it is listed once. Video and audio may arrive from a different address of the device than the one you selected (over Ethernet, for example, when you entered its Wi-Fi address); C64 Stream asks the sender for its hardware ID, without sending the password, and accepts it if it is the same device, so entering the Wi-Fi address in **C64U Host** works too. If the device does not tell its ID, for example because it has a network password and its **Ultimate Ident Service** is off, C64 Stream stops and restarts its stream, at most every 30 seconds while no picture arrives, and accepts the sender if its packets end with the stop.
 
 Switching between devices in the **Device** list is near-instant: the new device is started first while the old picture keeps running, and the old device is stopped afterwards. Switching to a device that is switched off shows the C64 Stream logo until it comes back.
 
@@ -348,7 +350,7 @@ Switching between devices in the **Device** list is near-instant: the new device
   - **Enhanced resolution:** The plugin uses multiple resolution strategies for maximum compatibility
 - **OBS IP:** IP address where C64 Ultimate sends streams (auto-detected by default)
 - **Auto-detect OBS IP:** Automatically detect and use OBS server IP in streaming commands (recommended)
-- **Video Port** / **Audio Port:** Use the default ports (11000 / 11001) unless network conflicts require different values
+- **Video Port** / **Audio Port:** Use the default ports (11000 / 11001) unless network conflicts require different values. Streams over Wi-Fi use the ports 10 above (11010 / 11011)
 - **Buffer Delay (millis):** Sets the network buffer for incoming UDP packets arriving from the C64 Ultimate (0–500 ms, default 10 ms). The buffer size is expressed in milliseconds to represent the time-based delay it introduces, compensating for packet loss, reordering, and variable network latency. Larger buffers improve stability under high-latency or congested conditions but increase end-to-end delay.
 
 #### Ethernet and Wi-Fi
@@ -373,7 +375,9 @@ These options apply to Wi-Fi only and are hidden while **Connection** is **Ether
 
 The picture has the same pixels over both connections. The sound over Wi-Fi is the same too, unless you choose Mono or 24 kHz. Lost sound is filled with similar sound, so sound and picture stay together. Effects, recording and CSV logs work alike on both connections.
 
-The device sends its Wi-Fi stream to one receiver only. If another computer receives it, C64 Stream does not interrupt it: **Connection in use** shows the address of the receiver, and **Take Over Wi-Fi Stream** sends the stream to this computer instead. The device ends the other stream first, so if it then cannot start the new one, neither computer receives it.
+Over Wi-Fi, picture and sound are shown 80 ms later than over Ethernet (with the default **Buffer Delay**). This leaves time to fill lost sound and to bridge short pauses of the network.
+
+The device can stream to two receivers at once: one over Ethernet and one over Wi-Fi. C64 Stream does not interrupt a stream that another program or computer receives. **Automatic** uses the connection that is free. If there is none, **Connection in use** shows the addresses of the receivers, and **Take Over Stream** sends the stream to this computer instead. The device ends the other stream first, so if it then cannot start the new one, neither computer receives it. Firmware without the `start_wifi` calls does not tell who receives a stream, so there a start replaces the other receiver.
 
 ---
 
@@ -770,7 +774,7 @@ Common effect-layout automation examples:
 
 - Verify that both IP addresses are correct
 - Check Ultimate device has data streaming enabled
-- Confirm firewall allows UDP traffic on configured ports. If the firewall rule is restricted to the device's address, include both its Ethernet and Wi-Fi addresses
+- Confirm firewall allows UDP traffic on configured ports. Streams over Wi-Fi use the ports 10 above them. If the firewall rule is restricted to the device's address, include both its Ethernet and Wi-Fi addresses
 - **macOS:** allow OBS in **System Settings → Privacy & Security → Local Network**. Without this permission macOS blocks OBS from reaching devices on your LAN, so **Find Devices** finds nothing and streams cannot be started
 - **Connection in use** in the source properties names the reason when neither Ethernet nor Wi-Fi works. The OBS log has the same text on lines that start with `CONNECTION:`
 - The OBS log shows a `DEVICE: discovery probed …` line per scan and a `Device switch from …` line per device switch, with the pause it caused
