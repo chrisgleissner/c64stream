@@ -300,6 +300,32 @@ def a_stream_in_use_is_never_interrupted(obs: Obs) -> None:
             device.interrupt()
 
 
+def a_busy_device_is_not_told_to_stop(obs: Obs) -> None:
+    """A device whose stream list gets no answer is left alone, at the start and
+    when another one is chosen. Firmware without the list is told to stop."""
+    busy = Device("AAAA01", "127.0.0.2")
+    busy.list_status = 503
+    client = Client(busy, ("ethernet",))
+    old = Device("AAAA02", "127.0.0.4")
+    old.list_status = 404
+    new = Device("AAAA03", "127.0.0.5")
+    obs.create(c64_host="127.0.0.2", connection=1)
+    wait_for(lambda: busy.lists_asked > 2, "several attempts")
+    # Another device is chosen while a start waits for the list, so the first one is stopped, too.
+    busy.list_delay = 1
+    asked = busy.lists_asked
+    wait_for(lambda: busy.lists_asked > asked, "a start in progress")
+    busy.list_delay = 0
+    obs.update(c64_host="127.0.0.4")
+    wait_for(lambda: old.streams() == WIRED, "stream of the second device")
+    wait_for(lambda: any("giving up stopping 127.0.0.2" in line for _, line in obs.log), "all attempts to stop", 40)
+    client.check()
+    told = [r.path for r in busy.requests if r.method == "PUT" and "/v1/streams/" in r.path]
+    assert not told, told
+    obs.update(c64_host="127.0.0.5")
+    wait_for(lambda: new.streams() == WIRED and not old.streams(), "the third device in place of the second")
+
+
 def holes(samples: "array.array[float]") -> list[float]:
     """The times, in seconds, of silence for 1 ms or more between sound."""
     loud = [i for i in range(0, len(samples) - 48, 48) if max(map(abs, samples[i:i + 48])) > 0.01]
@@ -341,6 +367,7 @@ def lost_sound_leaves_no_hole_in_the_mix(obs: Obs) -> None:
 CASES = [unsaved_settings_stay, find_devices_keeps_the_wifi_stream, a_silent_device_is_searched,
          the_wifi_address_works_without_ident, no_packet_is_taken_for_one_of_the_other_link,
          one_address_for_both_links_is_enough, a_stream_in_use_is_never_interrupted,
+         a_busy_device_is_not_told_to_stop,
          lost_sound_leaves_no_hole_in_the_mix]
 
 

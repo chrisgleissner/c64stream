@@ -37,7 +37,7 @@ bool c64_stop_queue_add(c64_stop_queue_t *queue, const char *host, uint32_t cont
     entry->wifi_host[0] = '\0';
     entry->wifi_only = false;
     entry->wired_video_dest[0] = entry->wired_audio_dest[0] = '\0';
-    entry->has_stream_list = false;
+    entry->has_stream_list = entry->no_stream_list = false;
     if (slot == queue->count) {
         queue->count++;
     }
@@ -59,7 +59,7 @@ void c64_stop_queue_set_wifi(c64_stop_queue_t *queue, const char *host, uint32_t
 }
 
 void c64_stop_queue_set_wired(c64_stop_queue_t *queue, const char *host, uint32_t control_port, const char *video_dest,
-                              const char *audio_dest, bool has_stream_list)
+                              const char *audio_dest, bool has_stream_list, bool no_stream_list)
 {
     for (size_t i = 0; queue && host && i < queue->count; i++) {
         c64_stop_entry_t *entry = &queue->entries[i];
@@ -67,6 +67,7 @@ void c64_stop_queue_set_wired(c64_stop_queue_t *queue, const char *host, uint32_
             snprintf(entry->wired_video_dest, sizeof(entry->wired_video_dest), "%s", video_dest);
             snprintf(entry->wired_audio_dest, sizeof(entry->wired_audio_dest), "%s", audio_dest);
             entry->has_stream_list = has_stream_list;
+            entry->no_stream_list = no_stream_list;
         }
     }
 }

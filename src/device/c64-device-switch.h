@@ -26,6 +26,7 @@ typedef struct {
     char wired_video_dest[C64_STOP_QUEUE_DEST_MAX]; /* receivers of our wired streams */
     char wired_audio_dest[C64_STOP_QUEUE_DEST_MAX];
     bool has_stream_list; /* the device tells who has its streams */
+    bool no_stream_list;  /* it has no list; both false: not known */
     bool wifi_only;       /* no wired stream was started */
 } c64_stop_entry_t;
 
@@ -51,7 +52,7 @@ void c64_stop_queue_set_wifi(c64_stop_queue_t *queue, const char *host, uint32_t
 /* Notes where the wired streams of the queued device go, and whether it has the
  * stream list. */
 void c64_stop_queue_set_wired(c64_stop_queue_t *queue, const char *host, uint32_t control_port, const char *video_dest,
-                              const char *audio_dest, bool has_stream_list);
+                              const char *audio_dest, bool has_stream_list, bool no_stream_list);
 /* Whether the queued device is the one that a source uses at host:control_port,
  * at `used`, or with this identity (each may be empty). The same device can be
  * queued under its other address, and a stop arriving after the new start would

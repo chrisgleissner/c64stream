@@ -469,7 +469,7 @@ static bool c64_sender_is_heard(struct c64_source *context, uint32_t sender)
 static bool c64_sender_stops_with_device(struct c64_source *context, const char *configured_ip, uint32_t sender)
 {
     // A device with the stream list names the sender there.
-    if (!context->streaming || context->has_stream_list || !c64_sender_is_heard(context, sender) ||
+    if (!context->streaming || !context->no_stream_list || !c64_sender_is_heard(context, sender) ||
         !c64_stream_control_stop_all_to(context, configured_ip, context->control_port)) {
         return false;
     }
@@ -3002,7 +3002,8 @@ bool c64_take_pending_device_transition(struct c64_source *context)
                        context->device_transition_password, context->device_transition_rest_demoted_until_ns,
                        context->device_transition_identity, dropped, sizeof(dropped));
     c64_stop_queue_set_wired(&context->pending_stops, old_host, context->device_transition_control_port,
-                             context->wired_video_dest, context->wired_audio_dest, context->has_stream_list);
+                             context->wired_video_dest, context->wired_audio_dest, context->has_stream_list,
+                             context->no_stream_list);
     if (context->wifi_started) {
         c64_stop_queue_set_wifi(&context->pending_stops, old_host, context->device_transition_control_port,
                                 context->wifi_host, context->wifi_video_dest, context->wifi_audio_dest,
@@ -3133,7 +3134,7 @@ void c64_process_previous_device_stops(struct c64_source *context)
         }
         const c64_stream_transport_t transport = (c64_stream_transport_t)context->stream_control_transport;
         c64_rest_client_t *client = NULL;
-        if (transport != C64_STREAM_TRANSPORT_LEGACY || context->pending_stops.entries[index].has_stream_list) {
+        if (transport != C64_STREAM_TRANSPORT_LEGACY || !context->pending_stops.entries[index].no_stream_list) {
             char base_url[96];
             snprintf(base_url, sizeof(base_url), "http://%s", host);
             client = c64_rest_client_create(base_url, context->pending_stops.entries[index].password);
@@ -3148,15 +3149,18 @@ void c64_process_previous_device_stops(struct c64_source *context)
         bool video_stopped = false;
         bool audio_stopped = false;
         const bool interrupted = os_atomic_load_long(&context->retry_requested) != 0;
-        // Another client may use the device. With the stream list only what goes
-        // to this source is stopped.
-        bool all = !interrupted;
+        // Another client may use the device. Only firmware that is known to have no
+        // stream list is told to stop whatever it sends.
+        bool all = !interrupted && context->pending_stops.entries[index].no_stream_list;
         if (client && !interrupted) {
-            const c64_stop_entry_t *entry = &context->pending_stops.entries[index];
+            c64_stop_entry_t *entry = &context->pending_stops.entries[index];
             const struct c64_link_dests on_wire = {entry->wired_video_dest, entry->wired_audio_dest};
             long status = 0;
             const bool stopped = c64_link_stop_own_streams(client, NULL, &on_wire, NULL, &status);
-            all = status != 200 && !entry->has_stream_list;
+            if (status > 0 || c64_link_is_old_firmware(status)) {
+                entry->no_stream_list = !entry->has_stream_list && c64_link_is_old_firmware(status);
+            }
+            all = entry->no_stream_list;
             video_stopped = audio_stopped = !all && stopped;
         }
         if (all) {

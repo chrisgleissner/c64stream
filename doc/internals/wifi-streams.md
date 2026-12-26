@@ -71,6 +71,7 @@ video processor thread after a second without a picture, or of the worker while 
 |---|---|---|---|
 | None | wired start accepted | receivers start | Ethernet |
 | None | wired start refused (`500`, `503`, `404` with a list) | Automatic: Wi-Fi start in the same run, unless Wi-Fi was refused a moment ago | Wi-Fi or None |
+| None | the list has never answered (`5xx`, timeout) | no start and no stop; status | None, retry |
 | None | Wi-Fi start refused, or another receiver has it | status; Wi-Fi is asked again after 5 or 60 s. Automatic: Ethernet is next | None, retry |
 | None, Ethernet, Wi-Fi | another receiver has the picture, the sound or the bus trace of the next link | no start. Automatic: the other link if it is free, else the status names both receivers | the free link, or None, retry |
 | Ethernet, Wi-Fi | the list after the start shows another receiver of the picture | status; the source stops only what is still its own | None, retry |
@@ -181,7 +182,7 @@ Wi-Fi sound. These rules apply instead:
 Three cases have no entry in the list:
 
 - Firmware without the list has no Wi-Fi streams. Every sender that belongs to the device is a wired one.
-- A device whose list has never answered can be of either kind. Its packets of 770 bytes are played when the sender has never
+- A device that refuses the REST connection can only be asked over the legacy protocol. Its packets of 770 bytes are played when the sender has never
   sent another length and eight packets in a row have consecutive numbers.
 - A source with the host `0.0.0.0` only receives and has one port for both links. The same rule applies to it. A Wi-Fi picture
   shows that its sender uses Wi-Fi; from then on its sound is read as Wi-Fi sound only.
@@ -189,7 +190,8 @@ Three cases have no entry in the list:
 A gateway or a container can change the sender. When the list has an entry of this source, but the sound comes from another
 address, it stays silent, and after 5 seconds the status names this cause.
 
-A list that has answered once and then answers `404` counts as a fault, not as older firmware.
+Only a `404` or a refused connection to the REST port means older firmware. A list that has answered once and then answers
+`404` counts as a fault.
 
 ### The last check before the output
 
@@ -231,9 +233,11 @@ included, and once after it, because the two requests are not one step.
   counts as another receiver.
 - Only streams that go to this source are stopped.
 
-A stream that another receiver has taken from this source is not taken back. When the list gets no answer from a device that has it, nothing is started.
+A stream that another receiver has taken from this source is not taken back. Nothing is started or stopped while the answer to the list is a `5xx`, a timeout or any other
+error and the firmware is not known to have no list. The status says so when the list has never answered, and the
+source asks again.
 
-Firmware without the list does not tell who has a stream. A start replaces the receiver there, and all streams are stopped before it.
+Firmware that answers `404` to the list, or refuses the REST connection, does not tell who has a stream. A start replaces the receiver there, and all streams are stopped before it.
 
 The device ends the running stream before it starts the new one. When a take-over is refused and the list shows
 that the other receiver has lost its stream, the status says so.

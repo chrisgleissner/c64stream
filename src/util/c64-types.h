@@ -525,6 +525,7 @@ struct c64_source {
     char take_over_now[64]; // permission for the start of this attempt
     c64_link_t take_over_now_link;
     bool has_stream_list; // the device has answered GET /v1/streams
+    bool no_stream_list;  // it has no such call or no REST API; both false: not known yet
     bool ethernet_in_use; // another receiver refused this attempt the wired stream
     // A list that was just read, for the start that follows at once.
     c64_rest_stream_t fresh_streams[C64_REST_MAX_STREAMS];

@@ -66,6 +66,7 @@ typedef enum {
     C64_LINK_STATUS_PASSWORD,         /* the device asks for another password */
     C64_LINK_STATUS_TAKE_OVER_FAILED, /* the other receiver lost its stream, and this one got none */
     C64_LINK_STATUS_NO_ANSWER,        /* nothing answers, and no other address of the device is confirmed */
+    C64_LINK_STATUS_STREAMS_UNKNOWN,  /* the device has not told yet who has its streams */
 } c64_link_status_t;
 
 struct c64_stream_link {

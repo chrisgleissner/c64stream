@@ -11,6 +11,7 @@ See <https://www.gnu.org/licenses/> for details.
 
 #include <curl/curl.h>
 #include <ctype.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -34,6 +35,7 @@ struct c64_rest_client {
     char *password;
     char error_msg[2048];
     long last_status;
+    bool last_refused; // nothing listens at the port
     c64_rest_outcome_t last_outcome;
     CURL *curl;
     pthread_mutex_t mutex;
@@ -689,6 +691,7 @@ static bool http_request_ex_locked(c64_rest_client_t *client, const char *method
     // Default outcome for this request until a real HTTP response is observed.
     // status 0 / UNREACHABLE is overwritten below if we get an HTTP code back.
     client->last_status = 0;
+    client->last_refused = false;
     client->last_outcome = C64_REST_UNREACHABLE;
 
     C64_LOG_DEBUG(REST_LOG_PREFIX "HTTP %s %s%s", method, endpoint, query_params ? query_params : "");
@@ -772,6 +775,14 @@ static bool http_request_ex_locked(c64_rest_client_t *client, const char *method
             return true;
         }
         // Transport failure — no HTTP response. last_status stays 0 / UNREACHABLE.
+        long os_error = 0;
+        if (res == CURLE_COULDNT_CONNECT && curl_easy_getinfo(client->curl, CURLINFO_OS_ERRNO, &os_error) == CURLE_OK) {
+#ifdef _WIN32
+            client->last_refused = os_error == WSAECONNREFUSED;
+#else
+            client->last_refused = os_error == ECONNREFUSED;
+#endif
+        }
         snprintf(client->error_msg, sizeof(client->error_msg), "HTTP %s %s failed (curl %d): %s", method, url, (int)res,
                  curl_easy_strerror(res));
         c64_rest_log_failure(client);
@@ -885,7 +896,7 @@ bool c64_rest_stream_stop_with_outcome(c64_rest_client_t *client, bool audio, c6
 // Runs one request whose failure the caller reports itself.
 static bool c64_rest_quiet_request(c64_rest_client_t *client, const char *method, const char *endpoint,
                                    const char *query, long timeout_ms, response_buffer_t *response,
-                                   c64_rest_outcome_t *outcome, long *status)
+                                   c64_rest_outcome_t *outcome, long *status, bool *refused)
 {
     pthread_mutex_lock(&client->mutex);
     client->call_timeout_ms = timeout_ms;
@@ -899,6 +910,9 @@ static bool c64_rest_quiet_request(c64_rest_client_t *client, const char *method
     if (status) {
         *status = client->last_status;
     }
+    if (refused) {
+        *refused = client->last_refused;
+    }
     pthread_mutex_unlock(&client->mutex);
     return ok;
 }
@@ -910,7 +924,7 @@ bool c64_rest_stream_probe(c64_rest_client_t *client, const char *destination, l
         return false;
     }
     return c64_rest_quiet_request(client, "PUT", "/v1/streams/video:start", query, C64_REST_STREAM_CONTROL_TIMEOUT_MS,
-                                  NULL, NULL, status);
+                                  NULL, NULL, status, NULL);
 }
 
 bool c64_rest_stream_start_wifi(c64_rest_client_t *client, bool audio, const char *destination,
@@ -929,7 +943,7 @@ bool c64_rest_stream_start_wifi(c64_rest_client_t *client, bool audio, const cha
     }
     return c64_rest_quiet_request(client, "PUT",
                                   audio ? "/v1/streams/audio:start_wifi" : "/v1/streams/video:start_wifi", query,
-                                  C64_REST_STREAM_CONTROL_TIMEOUT_MS, NULL, outcome, status);
+                                  C64_REST_STREAM_CONTROL_TIMEOUT_MS, NULL, outcome, status, NULL);
 }
 
 bool c64_rest_stream_stop_wifi(c64_rest_client_t *client, bool audio)
@@ -938,7 +952,7 @@ bool c64_rest_stream_stop_wifi(c64_rest_client_t *client, bool audio)
         return false;
     }
     return c64_rest_quiet_request(client, "PUT", audio ? "/v1/streams/audio:stop_wifi" : "/v1/streams/video:stop_wifi",
-                                  NULL, C64_REST_WIFI_STOP_TIMEOUT_MS, NULL, NULL, NULL);
+                                  NULL, C64_REST_WIFI_STOP_TIMEOUT_MS, NULL, NULL, NULL, NULL);
 }
 
 // Copies the value of a key of the object between start ('{') and end ('}').
@@ -1025,8 +1039,12 @@ bool c64_rest_stream_list(c64_rest_client_t *client, c64_rest_stream_t *streams,
     }
     *count = 0;
     response_buffer_t response = {0};
+    bool refused = false;
     bool ok = c64_rest_quiet_request(client, "GET", "/v1/streams", NULL, C64_REST_STREAM_CONTROL_TIMEOUT_MS, &response,
-                                     outcome, status);
+                                     outcome, status, &refused);
+    if (refused && status) {
+        *status = C64_REST_REFUSED;
+    }
     if (ok) {
         char *json = malloc(response.size + 1);
         if (json) {

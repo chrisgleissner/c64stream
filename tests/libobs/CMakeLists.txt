@@ -16,6 +16,7 @@ foreach(
   no_packet_is_taken_for_one_of_the_other_link
   one_address_for_both_links_is_enough
   a_stream_in_use_is_never_interrupted
+  a_busy_device_is_not_told_to_stop
   lost_sound_leaves_no_hole_in_the_mix
 )
   add_test(

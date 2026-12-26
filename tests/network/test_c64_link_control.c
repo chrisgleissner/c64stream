@@ -954,6 +954,55 @@ static void a_device_with_the_list_is_not_started_blindly(void)
     }
 }
 
+// A device that is busy at the first question can have the list: this is not
+// firmware without it, whose streams are stopped before a start and at the end.
+static void a_first_question_without_an_answer_interrupts_nobody(void)
+{
+    static const int answers[] = {500, 503, 401, FAKE_NO_ANSWER};
+    static const c64_connection_t settings[] = {C64_CONNECTION_AUTOMATIC, C64_CONNECTION_ETHERNET};
+    for (int i = 0; i < 8; i++) {
+        set_up_with(settings[i / 4]);
+        other_client_on(FAKE_ETHERNET);
+        fake_wifi_clear_log(&g_device);
+        FAKE_SET(&g_device, list_status, answers[i % 4]);
+        // Without the clean-up before it: only the end of the start that was not made.
+        assert(!c64_link_start_video(g_ctx, HOST, 64, VIDEO_DEST, AUDIO_DEST));
+        stop_streams();
+        assert(g_legacy_calls == 0 && fake_wifi_logged(&g_device, "PUT") == 0 && untouched(FAKE_ETHERNET));
+        worker();
+        assert(!g_ctx->streaming);
+        assert(g_legacy_calls == 0 && fake_wifi_logged(&g_device, "PUT") == 0 && untouched(FAKE_ETHERNET));
+        assert(text_is(answers[i % 4] == 401 ? "LinkStatusPassword" : "LinkStatusStreamsUnknown"));
+        // The next attempt gets an answer.
+        FAKE_SET(&g_device, list_status, 0);
+        worker();
+        assert(g_ctx->streaming == (settings[i / 4] == C64_CONNECTION_AUTOMATIC));
+        assert(status_is(g_ctx->streaming ? C64_LINK_STATUS_WIFI : C64_LINK_STATUS_ETHERNET_IN_USE));
+        stop_streams();
+        assert(g_legacy_calls == 0 && untouched(FAKE_ETHERNET));
+        tear_down();
+    }
+}
+
+// A closed REST port means firmware without REST. Any answer there refutes it.
+static void a_closed_rest_port_is_old_firmware(void)
+{
+    set_up();
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u", g_device.port);
+    c64_rest_client_retarget(g_ctx->rest_client, "http://127.0.0.1:1", NULL);
+    assert(c64_start_streaming(g_ctx));
+    assert(g_legacy_calls == 4); // two stops and two starts
+    stop_streams();
+    assert(g_legacy_calls == 6);
+    other_client_on(FAKE_ETHERNET);
+    FAKE_SET(&g_device, list_status, 503);
+    c64_rest_client_retarget(g_ctx->rest_client, url, NULL);
+    assert(!c64_start_streaming(g_ctx));
+    assert(g_legacy_calls == 6 && untouched(FAKE_ETHERNET));
+    tear_down();
+}
+
 // --- Who may be heard. ---
 
 static c64_sound_format_t sound_at(c64_link_t port, const char *ip)
@@ -1425,8 +1474,11 @@ static void a_source_on_wifi_leaves_the_wired_streams_alone(void)
     assert(!c64_link_stops_ethernet(g_ctx));
     tear_down();
 
-    set_up(); // Automatic stops a wired stream that an earlier session left behind
-    assert(c64_link_stops_ethernet(g_ctx));
+    set_up(); // Automatic stops a wired stream that an earlier session left behind on old firmware
+    assert(!c64_link_stops_ethernet(g_ctx));
+    FAKE_SET(&g_device, has_wifi_api, false);
+    assert(c64_link_may_clean_up(g_ctx) && c64_link_stops_ethernet(g_ctx));
+    FAKE_SET(&g_device, has_wifi_api, true);
     start_on_wifi();
     assert(!c64_link_stops_ethernet(g_ctx));
     g_ctx->ethernet_started = true; // tried beside Wi-Fi: the list decides
@@ -2492,7 +2544,7 @@ static void every_status_has_a_text(void)
 {
     set_up();
     char text[128];
-    for (long status = C64_LINK_STATUS_IDLE; status <= C64_LINK_STATUS_NO_ANSWER; status++) {
+    for (long status = C64_LINK_STATUS_IDLE; status <= C64_LINK_STATUS_STREAMS_UNKNOWN; status++) {
         g_ctx->link_status = status;
         const char *shown = c64_link_status_text(g_ctx, text, sizeof(text));
         assert(shown && !strncmp(shown, "LinkStatus", 10));
@@ -2635,6 +2687,8 @@ int main(void)
     RUN_TEST(a_running_group_is_used_as_it_is);
     RUN_TEST(a_client_that_starts_at_the_same_time_keeps_its_stream);
     RUN_TEST(a_device_with_the_list_is_not_started_blindly);
+    RUN_TEST(a_first_question_without_an_answer_interrupts_nobody);
+    RUN_TEST(a_closed_rest_port_is_old_firmware);
     RUN_TEST(one_address_for_both_links_is_enough);
     RUN_TEST(a_port_that_is_taken_leaves_the_stream_alone);
     RUN_TEST(a_stream_of_the_other_link_at_our_ports_is_ended);

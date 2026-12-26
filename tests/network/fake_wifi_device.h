@@ -7,6 +7,7 @@
 #include "fake_ultimate.h"
 
 enum { FAKE_ETHERNET = 0, FAKE_WIFI = 1 };
+enum { FAKE_NO_ANSWER = -1 };
 enum { FAKE_VIDEO = 0, FAKE_AUDIO = 1, FAKE_DEBUG = 2 };
 
 #define FAKE_WIRED_IP "192.0.2.20"
@@ -18,7 +19,7 @@ typedef struct {
     int wired_status;  // answer to a wired start, 200 to run it
     int wifi_status;   // answer to a Wi-Fi start, 200 to run it
     int audio_status;  // answer to a Wi-Fi start of the sound, 0 to use wifi_status
-    int list_status;   // answer to the list, 0 for the normal one
+    int list_status;   // answer to the list, 0 for the normal one, FAKE_NO_ANSWER for a timeout
     int stop_status;   // answer to a stop, 0 for the normal one
     bool stops_first;  // a Wi-Fi start that is refused has ended the running stream
     bool answers_lost; // every request is carried out, but its answer does not arrive
@@ -144,6 +145,11 @@ static void *fake_wifi_main(void *opaque)
             }
             const bool lost = device->lost;
             pthread_mutex_unlock(&device->lock);
+            if (status == FAKE_NO_ANSWER) {
+                fake_recv_until(client, request, sizeof(request), "\r\n\r\n"); // until the client gives up
+                close(client);
+                continue;
+            }
             char header[200];
             snprintf(header, sizeof(header),
                      "HTTP/1.1 %d X\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"

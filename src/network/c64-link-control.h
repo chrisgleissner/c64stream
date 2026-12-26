@@ -75,8 +75,8 @@ bool c64_link_take_refusal(struct c64_source *context);
  * refused over Ethernet goes over Wi-Fi at once when the setting allows it. */
 bool c64_link_start_video(struct c64_source *context, const char *host, uint32_t control_port, const char *video_dest,
                           const char *audio_dest);
-/* Whether a new start may first stop all wired streams, whoever has them. False
- * for a device with the stream list, which the start uses then. */
+/* Whether a new start may first stop all wired streams, whoever has them: only
+ * with firmware that is known to have no stream list. */
 bool c64_link_may_clean_up(struct c64_source *context);
 /* A refused Wi-Fi sound does not end the picture: c64_link_retry_sound asks for
  * it again. */
@@ -90,7 +90,7 @@ void c64_link_retry_sound(struct c64_source *context, const char *host, uint32_t
  * device does not confirm it. */
 void c64_link_stop_unused(struct c64_source *context);
 /* Whether to stop the wired streams without asking whose they are, for
- * firmware without the stream list. With it, c64_link_stop_streams stops the
+ * firmware that is known to have no stream list. Otherwise c64_link_stop_streams stops the
  * own ones only. */
 bool c64_link_stops_ethernet(const struct c64_source *context);
 /* Stops the streams that this source has started, but not one that another
@@ -99,9 +99,11 @@ void c64_link_stop_streams(struct c64_source *context);
 /* The same for a device that was switched away from, with a client of its own.
  * Returns true when the device has confirmed that none is left. NULL leaves out
  * a link. `cancel`, if not NULL, ends the sequence between two requests. `status`,
- * if not NULL, takes the answer to the list, 0 for none. */
+ * if not NULL, takes the answer to the list, see c64_rest_stream_list. */
 bool c64_link_stop_own_streams(c64_rest_client_t *client, const struct c64_link_dests *wifi,
                                const struct c64_link_dests *ethernet, const volatile bool *cancel, long *status);
+/* Whether this answer to the list means firmware without it. */
+bool c64_link_is_old_firmware(long list_status);
 /* The stream has ended or the device does not answer. */
 void c64_link_stopped(struct c64_source *context);
 

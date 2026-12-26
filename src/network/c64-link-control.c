@@ -114,6 +114,8 @@ static const char *c64_link_status_log(c64_link_status_t status)
     case C64_LINK_STATUS_NO_ANSWER:
         return "the device does not answer at its address, and no other address of it is confirmed; switch it on, "
                "connect its cable, or enter its Wi-Fi address in C64U Host";
+    case C64_LINK_STATUS_STREAMS_UNKNOWN:
+        return "the device does not tell who has its streams, so none is started; asking again";
     default:
         return "not connected";
     }
@@ -358,6 +360,11 @@ static void c64_link_note_wifi_address(struct c64_source *context, const c64_res
     }
 }
 
+bool c64_link_is_old_firmware(long list_status)
+{
+    return list_status == 404 || list_status == C64_REST_REFUSED;
+}
+
 static bool c64_link_read_streams(struct c64_source *context, c64_rest_stream_t *streams, size_t *count, long *status)
 {
     long answer = 0;
@@ -373,8 +380,16 @@ static bool c64_link_read_streams(struct c64_source *context, c64_rest_stream_t 
     } else if (!c64_link_closing(context)) {
         listed = c64_rest_stream_list(context->rest_client, streams, C64_REST_MAX_STREAMS, count, NULL, &answer);
     }
+    // Only these two answers mean older firmware. A busy device, a timeout or a
+    // wrong password says nothing about the list.
+    if (listed || answer > 0) {
+        context->no_stream_list = false;
+    }
+    if (!listed && c64_link_is_old_firmware(answer)) {
+        context->no_stream_list = !context->has_stream_list;
+    }
     if (status) {
-        *status = answer;
+        *status = answer == C64_REST_REFUSED ? 0 : answer;
     }
     if (listed) {
         context->has_stream_list = true;
@@ -402,7 +417,7 @@ bool c64_link_may_clean_up(struct c64_source *context)
     context->fresh_at_ns = 0;
     const bool listed = c64_link_read_streams(context, streams, &count, &status);
     c64_link_keep_streams(context, streams, count, listed, status);
-    return !context->has_stream_list && !c64_link_closing(context);
+    return context->no_stream_list && !c64_link_closing(context);
 }
 
 // Nobody is heard until the list names the sender again.
@@ -723,7 +738,7 @@ static bool c64_link_clear_ports(struct c64_source *context, const c64_rest_stre
         found |= streams[i].wifi != wifi && c64_link_goes_to(&streams[i], video_dest, audio_dest);
     }
     if (!found || !c64_link_is_our_port(video_dest) || !c64_link_is_our_port(audio_dest)) {
-        return false; // also for a group
+        return false; // it is not for this computer alone
     }
     C64_LOG_INFO("" LINK_LOG_PREFIX " ending an earlier %s stream to the ports of this source",
                  wifi ? "Ethernet" : "Wi-Fi");
@@ -749,9 +764,12 @@ static bool c64_link_start_wired_video(struct c64_source *context, const char *h
     size_t count = 0;
     long list_status = 0;
     const bool listed = c64_link_read_streams(context, streams, &count, &list_status);
-    if (!listed && (context->has_stream_list || list_status >= 500)) {
-        // The device has the list, but who has the stream is not known now.
+    if (!listed && !context->no_stream_list) {
+        // Another receiver may have the stream.
         context->wired_start_status = c64_link_is_password_refusal(list_status) ? list_status : 0;
+        if (!context->has_stream_list && !context->wired_start_status && !c64_link_closing(context)) {
+            c64_link_set_status(context, C64_LINK_STATUS_STREAMS_UNKNOWN, list_status);
+        }
         return false;
     }
     const char *other = c64_link_other_receiver(context, streams, count, false, video_dest, audio_dest, permitted);
@@ -833,7 +851,7 @@ bool c64_link_update(struct c64_source *context, const char *host, const char *v
             os_atomic_set_bool(&context->address_search_cancel, true); // it is for the previous device
             context->address_searches_left = 0;
             context->peer_check_at_ns = 0;
-            context->has_stream_list = false;
+            context->has_stream_list = context->no_stream_list = false;
             context->fresh_at_ns = 0;
         }
         if (!context->streaming || active == C64_LINK_NONE) {
@@ -1299,7 +1317,7 @@ bool c64_link_stop_own_streams(c64_rest_client_t *client, const struct c64_link_
 
 bool c64_link_stops_ethernet(const struct c64_source *context)
 {
-    return !context->has_stream_list && c64_link_active(context) != C64_LINK_WIFI && !context->wifi_started &&
+    return context->no_stream_list && c64_link_active(context) != C64_LINK_WIFI && !context->wifi_started &&
            (context->ethernet_started || context->stream_link.connection != C64_CONNECTION_WIFI);
 }
 
@@ -1320,7 +1338,7 @@ static bool c64_link_stop(struct c64_source *context, bool wifi, bool ethernet, 
                                    &status)) {
         if (++context->stop_attempts < C64_LINK_STOP_ATTEMPTS) {
             context->stop_retry_at_ns = os_gettime_ns() + (C64_LINK_STOP_RETRY_NS << (context->stop_attempts - 1));
-            return status != 0;
+            return status > 0;
         }
         C64_LOG_WARNING("" LINK_LOG_PREFIX " the device did not confirm the end of its unused stream; giving up "
                         "after %d attempts",
@@ -1545,6 +1563,7 @@ const char *c64_link_status_text(struct c64_source *context, char *buffer, size_
         [C64_LINK_STATUS_PASSWORD] = "LinkStatusPassword",
         [C64_LINK_STATUS_TAKE_OVER_FAILED] = "LinkStatusTakeOverFailed",
         [C64_LINK_STATUS_NO_ANSWER] = "LinkStatusNoAnswer",
+        [C64_LINK_STATUS_STREAMS_UNKNOWN] = "LinkStatusStreamsUnknown",
     };
     const long status = os_atomic_load_long(&context->link_status);
     if (status == C64_LINK_STATUS_WIFI && os_atomic_load_bool(&context->wifi_sound_refused)) {

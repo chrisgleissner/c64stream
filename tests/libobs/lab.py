@@ -68,6 +68,9 @@ class Device:
         self.ident = ident
         self.late_wifi = ""  # receives Wi-Fi sound that the list does not show
         self.ignores_stops = False
+        self.list_status = 200  # answer to the stream list; 404 as firmware without it
+        self.list_delay = 0.0  # seconds before that answer
+        self.lists_asked = 0
         self.delay = 0.0  # seconds before a stream starts
         self.wired_sound = bytes(768)
         self.wifi_sound = bytes([4, 0]) + bytes(100)
@@ -127,12 +130,17 @@ class Device:
         url = urllib.parse.urlparse(target)
         if ":start" in url.path:
             time.sleep(self.delay)
+        if url.path == "/v1/streams":
+            self.lists_asked += 1
+            time.sleep(self.list_delay)
         with self._lock:
             self.requests.append(Request(now(), address, method, urllib.parse.unquote(target), password))
             if self.password and password != self.password:
                 return 403, {"errors": ["Forbidden."]}
             if (method, url.path) == ("GET", "/v1/info"):
                 return 200, {"product": "Ultimate 64", "hostname": "u64", "unique_id": self.unique_id, "errors": []}
+            if (method, url.path) == ("GET", "/v1/streams") and self.list_status != 200:
+                return self.list_status, {"errors": ["No list."]}
             if (method, url.path) == ("GET", "/v1/streams"):
                 return 200, {"streams": [{"stream": stream, "interface": interface, "ip": to,
                                           "source_ip": self.wired if interface == "ethernet" else self.wifi,

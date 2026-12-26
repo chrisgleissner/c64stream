@@ -115,7 +115,10 @@ typedef struct {
 /* The calls below log a failure for debugging only: their callers expect it
  * and tell the user what it means. */
 
-/* Lists the running streams. Firmware without Wi-Fi streams answers 404. */
+/* Lists the running streams. Firmware without Wi-Fi streams answers 404.
+ * `status` is C64_REST_REFUSED when the device refuses the connection, 0 for any
+ * other request without an answer. */
+#define C64_REST_REFUSED (-1L)
 bool c64_rest_stream_list(c64_rest_client_t *client, c64_rest_stream_t *streams, size_t max_streams, size_t *count,
                           c64_rest_outcome_t *outcome, long *status);
 bool c64_rest_parse_streams(const char *json, c64_rest_stream_t *streams, size_t max_streams, size_t *count);
