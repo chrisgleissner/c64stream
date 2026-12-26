@@ -18,7 +18,7 @@ class LinkLogAssertion(EffectAssertion):
     """Validate which links carried the stream, and in which order."""
 
     def __init__(self, thresholds: Optional[dict[str, float]] = None):
-        super().__init__("Link Log", {"expected": "", **(thresholds or {})})
+        super().__init__("Link Log", {"expected": "", "lossless": False, **(thresholds or {})})
 
     def verify(
         self, mp4_path: Path, properties: dict[str, Any], preset: PresetConfig, verbose: bool = False
@@ -34,9 +34,13 @@ class LinkLogAssertion(EffectAssertion):
         content = obs_log_path.read_text(errors="ignore")
         links = re.findall(r"CONNECTION: streaming over (Ethernet|Wi-Fi)", content)
         expected = [link.strip() for link in str(self.thresholds["expected"]).split(",")]
+        message = f"Links in use: {', '.join(links) or 'none'} (expected: {', '.join(expected)})"
+        losses = re.findall(r"CONNECTION: (Wi-Fi lost [^.]*)", content) if self.thresholds["lossless"] else []
+        if losses:
+            message += f"; {losses[0]}"
         return AssertionResult(
-            status=AssertionStatus.PASS if links == expected else AssertionStatus.FAIL,
+            status=AssertionStatus.PASS if links == expected and not losses else AssertionStatus.FAIL,
             name=self.name,
-            message=f"Links in use: {', '.join(links) or 'none'} (expected: {', '.join(expected)})",
+            message=message,
             details={"obs_log": str(obs_log_path)},
         )

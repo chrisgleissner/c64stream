@@ -131,7 +131,8 @@ void *audio_thread_func(void *data)
         // Keep the socket receive path minimal to avoid receiver-side backpressure.
         // No parsing, no sorting, no per-packet logging, no blocking.
         const bool wifi = c64_audio_packet_is_wifi(context, &sender_addr);
-        if (!wifi && received != C64_AUDIO_PACKET_SIZE) {
+        // The device opens every stream with a packet of two bytes.
+        if (wifi ? received <= C64_WIFI_AUDIO_HEADER_SIZE : received != C64_AUDIO_PACKET_SIZE) {
             continue;
         }
 

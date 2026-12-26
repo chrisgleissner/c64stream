@@ -29,3 +29,4 @@ assertions:
 thresholds:
   link_log:
     expected: "Wi-Fi"
+    lossless: true

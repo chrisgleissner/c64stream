@@ -102,11 +102,16 @@ class LinkStreams:
     def _send(self, link: str, started_at: float) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
             sender.bind((WIFI_HOST if link == "wifi" else "127.0.0.1", 0))
+            opened = {}
             for event in self.timelines[link]:
                 due = started_at + event["time_us"] / 1e6
                 while (wait := due - time.monotonic()) > 0:
                     time.sleep(wait)
                 receiver = self.server.receivers.get((link, event["type"]))
+                if receiver != opened.get(event["type"]):
+                    opened[event["type"]] = receiver
+                    if receiver:
+                        sender.sendto(b"\0\0", receiver)  # the device opens every stream like this
                 if receiver:
                     sender.sendto(event["data"], receiver)
                     self.sent[link].append(event)

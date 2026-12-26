@@ -273,7 +273,7 @@ The three scenarios over Wi-Fi set `network_simulation.link`. The mock device (`
 then answers the REST calls for Wi-Fi streams, encodes the test packets with `util/wifi_packets.c` and sends them from a
 second loopback address. The keys are `ethernet` (whether the cable is plugged in at the start), `channel_mode`,
 `sample_rate` and `changes`, a list of `{at_ms, ethernet}`. The assertion `link_log` compares the connections in the OBS
-log with the expected ones.
+log with the expected ones, and with `lossless: true` it fails when the plugin reports losses.
 
 ### Running a Scenario
 
