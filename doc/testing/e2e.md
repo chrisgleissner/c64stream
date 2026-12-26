@@ -262,9 +262,18 @@ Available scenarios include:
 | ntsc_sharp_pixels              | NTSC   | Sharp pixel scaling                                   |
 | ntsc_sharp_scanlines           | NTSC   | Pixel-perfect scanline rendering                      |
 | ntsc_vintage_tv                | NTSC   | Vintage TV simulation                                 |
+| ntsc_wifi                      | NTSC   | Device without a cable; Automatic uses Wi-Fi          |
+| ntsc_link_change               | NTSC   | Cable pulled and plugged in again; Automatic goes to Wi-Fi and back |
 | pal_default                    | PAL    | Default preset (no effects)                           |
 | pal_default_720p               | PAL    | 720p, 50.125 Hz (standard HD)                         |
 | pal_preserve_effect_cycle      | PAL    | Source effect cycle with stable OBS footprint         |
+| pal_wifi_mono_loss             | PAL    | Wi-Fi, mono at 24 kHz, 2 % packet loss; no clicks in the recording |
+
+The three scenarios over Wi-Fi set `network_simulation.link`. The mock device (`framework/c64u_mock/link_streams.py`)
+then answers the REST calls for Wi-Fi streams, encodes the test packets with `util/wifi_packets.c` and sends them from a
+second loopback address. The keys are `ethernet` (whether the cable is plugged in at the start), `channel_mode`,
+`sample_rate` and `changes`, a list of `{at_ms, ethernet}`. The assertion `link_log` compares the connections in the OBS
+log with the expected ones.
 
 ### Running a Scenario
 

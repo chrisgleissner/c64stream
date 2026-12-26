@@ -245,6 +245,22 @@ Example for `/v1/drives`:
 | ------ | ---------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | PUT    | `/v1/streams/{stream}:start` | `ip`, `[palette]` | Starts the selected stream (`video`, `audio`, or `debug`). Supply an IP address and optional port (defaults: `video` 11000, `audio` 11001, `debug` 11002). For video, `palette=1` opts into runtime palette packets (experimental; needs firmware that sends palette information in the video stream); `palette=0` or omission preserves the ordinary stream. Starting the video stream stops the debug stream. |
 | PUT    | `/v1/streams/{stream}:stop`  | –          | Stops the selected stream (`video`, `audio`, or `debug`).                                                                                                                                                    |
+| PUT    | `/v1/streams/video:start_wifi` | `ip`, `[frame_interval]`, `[palette]` | Starts the video stream over Wi-Fi. `frame_interval` (1 to 255, default 1) sends at most one frame in this many. `palette=1` also sends the palette. |
+| PUT    | `/v1/streams/audio:start_wifi` | `ip`, `[channel_mode]`, `[sample_rate]` | Starts the audio stream over Wi-Fi. `channel_mode` is `auto` (default), `stereo` or `mono`, `sample_rate` is `48000` (default) or `24000`. |
+| PUT    | `/v1/streams/{stream}:stop_wifi` | –        | Stops the selected stream (`video` or `audio`) over Wi-Fi. The answer can take up to one second. |
+| GET    | `/v1/streams`                | –          | Lists the running streams. |
+
+`start` and `stop` act on the Ethernet port only, whichever connection carries the request. `start` answers `503` when
+the port has no link or no address, and `404` when the device finds no way to the receiver.
+
+The Wi-Fi calls and the list need firmware with streams over Wi-Fi. Older firmware answers `404`, and `501` means that
+the FPGA image has no Wi-Fi streams. `503` means that Wi-Fi is down or that an earlier stream is still ending. `404` with
+an error text means that the receiver was not found. Over Wi-Fi each stream has one receiver, and a new `start_wifi`
+replaces it. A stream over Ethernet can run beside it. The debug stream has no Wi-Fi form.
+
+An entry of the list has `stream`, `interface` (`ethernet` or `wifi`), `source_ip`, `ip` (the receiver with its port),
+`stops_in_ms` and `encoding`. Video entries also have `frame_interval` and `palette`, audio entries `sample_rate` and
+`channel_mode`. The packets are described in the [stream specification](c64u-stream-spec.md).
 
 ### File Manipulation
 

@@ -9,6 +9,10 @@ There are two parallel streams:
 - **Video**: fixed-size UDP packets (780 bytes), assembled into frames and output as `obs_source_frame`.
 - **Audio**: fixed-size UDP packets (770 bytes), output as `obs_source_audio`.
 
+Packets of a stream over Wi-Fi have other sizes and are encoded. Stage 2 decodes them right after the FIFO into
+packets of the two forms above, so everything after that is the same for both connections. See
+[`wifi-streams.md`](wifi-streams.md).
+
 The plugin uses a two-stage ingest pipeline:
 
 1. **Stage-1 (UDP recv threads)**: minimal work; timestamp each received packet and push it into a lock-free FIFO.
@@ -189,6 +193,7 @@ flowchart LR
   ASOCK -->|os_gettime_ns + FIFO push| AFIFO["Stage-1 FIFO (audio)"];
   VFIFO -->|drain| ST2["Stage-2: video processor thread"];
   AFIFO -->|drain| ST2;
+  ST2 <-->|Wi-Fi packets only| WIFI["Wi-Fi decoders"];
   ST2 -->|buffer disabled| VPROC["Video packet processing"];
   ST2 -->|buffer disabled| APROC["Audio packet processing"];
   ST2 -->|buffer enabled| NBUF["Unified network buffer<br/>(video+audio ring buffers)"];
@@ -237,6 +242,7 @@ sequenceDiagram
 
 - Stage-1 FIFO: `src/c64-network-fifo.h`
 - Network buffer: `src/c64-network-buffer.c/h`
+- Wi-Fi decoders: `src/network/c64-wifi-video.c/h`, `src/audio/c64-wifi-audio.c/h`
 - Stage-2 drain + pop loop: `src/c64-video.c` (`c64_stage2_drain_*`, `c64_video_processor_thread_func`)
 - Shared origin reset/init: `src/c64-source.c` (`c64_try_init_stream_start_ns`)
 - Audio timestamping: `src/c64-audio.c` (`generate_monotonic_audio_timestamp`)

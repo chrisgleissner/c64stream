@@ -186,8 +186,9 @@ retried. Attempts back off from 1 s to 5 s and are woken at once by a new reques
 ### Sender verification
 
 An Ultimate answers REST and the control port on every interface, but the interface its A/V
-leaves from is not always the one it was addressed on (the C64 Ultimate streams from its wired
-port; an Ultimate 64 Elite was seen streaming from Wi-Fi under packet loss). When a started
+leaves from is not always the one it was addressed on (the wired stream leaves from the wired port;
+an Ultimate 64 Elite was seen streaming from Wi-Fi under packet loss). For a stream over Wi-Fi,
+`GET /v1/streams` names the sender, see [`wifi-streams.md`](wifi-streams.md). When a started
 stream produces no video while the ingest filter keeps rejecting one sender, the retry worker
 asks both addresses for their `/v1/info` `unique_id` (`c64_try_adopt_rejected_sender`). Only the
 same physical device is accepted (`learned_peer_ip`) and its address is stored as the profile's

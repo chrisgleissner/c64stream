@@ -1,5 +1,16 @@
 # Release Notes
 
+## Unreleased
+
+- Streams over Wi-Fi: a device without an Ethernet connection streams picture and sound over Wi-Fi when its
+  firmware supports it. **Connection** (Automatic, Ethernet, Wi-Fi) chooses the connection. Automatic, the default, uses
+  Ethernet when the device can be reached over it, goes to Wi-Fi when the cable is pulled, and goes back when it is
+  plugged in again.
+- **Connection in use** shows the connection of the running stream, or why there is none.
+- Options for Wi-Fi: sound channels, sample rate, frame interval and palette.
+- Lost sound over Wi-Fi is filled with similar sound, so sound and picture stay together.
+- The answers of the device to REST commands are no longer written to the standard output of OBS.
+
 ## 1.2.1
 
 - A device whose firmware does not yet send palette information in the stream (it rejects the
