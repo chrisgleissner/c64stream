@@ -442,10 +442,7 @@ add_executable(
   ${CMAKE_SOURCE_DIR}/src/util/c64-file.c
 )
 # The test advances the clock itself to simulate minutes.
-target_compile_definitions(
-  test_c64_link_control
-  PRIVATE os_gettime_ns=test_gettime_ns os_sleep_ms=test_sleep_ms
-)
+target_compile_definitions(test_c64_link_control PRIVATE os_gettime_ns=test_gettime_ns os_sleep_ms=test_sleep_ms)
 target_include_directories(
   test_c64_link_control
   PRIVATE
