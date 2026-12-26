@@ -686,6 +686,7 @@ bool c64_test_connectivity_any(const char *host, const uint32_t *ports, size_t p
     socket_t socks[4];
     size_t open_count = 0;
     bool ok = false;
+    bool pending[4] = {false};
     for (size_t i = 0; i < port_count && !ok; i++) {
         struct sockaddr_in addr = *(const struct sockaddr_in *)res->ai_addr;
         addr.sin_port = htons((uint16_t)ports[i]);
@@ -699,16 +700,19 @@ bool c64_test_connectivity_any(const char *host, const uint32_t *ports, size_t p
 #else
         fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
 #endif
-        if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-            ok = true;
-        }
+        ok = connect(sock, (struct sockaddr *)&addr, sizeof(addr)) == 0;
+        // Any other error, such as an unreachable network, is final.
+#ifdef _WIN32
+        pending[open_count] = !ok && WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        pending[open_count] = !ok && errno == EINPROGRESS;
+#endif
         socks[open_count++] = sock;
     }
     freeaddrinfo(res);
 
     // All connects run concurrently; the first one to complete decides.
     const uint64_t deadline_ns = os_gettime_ns() + (uint64_t)timeout_ms * 1000000ULL;
-    bool pending[4] = {true, true, true, true};
     while (!ok) {
         const uint64_t now_ns = os_gettime_ns();
         if (now_ns >= deadline_ns) {
