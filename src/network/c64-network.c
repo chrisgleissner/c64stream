@@ -551,24 +551,37 @@ socket_t c64_create_udp_socket(uint32_t port, bool *port_in_use)
 
 bool c64_owns_udp_port(const char *ip, uint32_t port)
 {
-    struct sockaddr_in address = {0};
-    address.sin_family = AF_INET;
+    struct in_addr address;
+    if (inet_pton(AF_INET, ip, &address) != 1 || address.s_addr == htonl(INADDR_ANY)) {
+        return false;
+    }
+    bool owned = false;
 #ifdef _WIN32
-    // Another program can have the port at this one address beside the caller's socket.
-    address.sin_port = htons((uint16_t)port);
+    // Another program can have the port at this one address beside the caller's
+    // socket. Windows binds to a group, but not to a broadcast address.
+    struct sockaddr_in to = {0};
+    to.sin_family = AF_INET;
+    to.sin_port = htons((uint16_t)port);
+    to.sin_addr = address;
+    const socket_t sock = IN_MULTICAST(ntohl(address.s_addr)) ? INVALID_SOCKET_VALUE : socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock != INVALID_SOCKET_VALUE) {
+        owned = bind(sock, (struct sockaddr *)&to, sizeof(to)) == 0;
+        close(sock);
+    }
 #else
     (void)port; // bound for all addresses, so nobody else has it
+    // A successful bind would not do: it accepts groups and broadcast addresses.
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0) {
+        return false;
+    }
+    for (const struct ifaddrs *i = interfaces; i && !owned; i = i->ifa_next) {
+        owned = i->ifa_addr && i->ifa_addr->sa_family == AF_INET &&
+                ((const struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr == address.s_addr;
+    }
+    freeifaddrs(interfaces);
 #endif
-    if (inet_pton(AF_INET, ip, &address.sin_addr) != 1) {
-        return false;
-    }
-    const socket_t sock = socket(AF_INET, SOCK_DGRAM, 0);
-    if (sock == INVALID_SOCKET_VALUE) {
-        return false;
-    }
-    const bool local = bind(sock, (struct sockaddr *)&address, sizeof(address)) == 0;
-    close(sock);
-    return local;
+    return owned;
 }
 
 // Quick connectivity test with moderate timeout (for async retry tasks)

@@ -95,8 +95,9 @@ bool c64_resolve_hostname_with_dns(const char *hostname, const char *custom_dns_
 
 // Socket operations
 socket_t c64_create_udp_socket(uint32_t port, bool *port_in_use);
-/* Whether this IPv4 address belongs to this computer, and no other program has
- * the UDP port there, which the caller has bound for all addresses. */
+/* Whether this IPv4 address is one of this computer, not a group or a broadcast
+ * address, and no other program has the UDP port there, which the caller has
+ * bound for all addresses. */
 bool c64_owns_udp_port(const char *ip, uint32_t port);
 socket_t c64_create_tcp_socket(const char *ip, uint32_t port);
 bool c64_test_connectivity(const char *ip, uint32_t port);
