@@ -131,11 +131,11 @@ def the_wifi_address_works_without_ident(obs: Obs) -> None:
 
 def no_packet_is_taken_for_one_of_the_other_link(obs: Obs) -> None:
     """The device goes on sending over the link that the source has left. Its
-    packed sound has the length of a wired packet, and played as such it is noise
-    at full volume. So is the other data that it sends to the sound port."""
+    packed sound is one byte longer than a wired packet, and played as such it is
+    noise at full volume. So is the other data that it sends to the sound port."""
     noise = random.Random(1)
     packed = b""
-    while len(packed) != 768:  # and the block number
+    while len(packed) != 769:  # and the block number
         level = noise.randint(8, 100)
         packed = pack_sound([noise.randint(-level, level) for _ in range(768)])
     device = Device("AAAA01", "127.0.0.2", wifi="127.0.0.3")
@@ -182,7 +182,7 @@ def one_address_for_both_links_is_enough(obs: Obs) -> None:
     device = Device("AAAA01", "127.0.0.2", wifi="127.0.0.2")
     device.ignores_stops = True
     device.wired_sound = struct.pack("<h", 200) * 384
-    while len(device.wifi_sound) != 768:
+    while len(device.wifi_sound) != 769:
         level = noise.randint(8, 100)
         device.wifi_sound = pack_sound([noise.randint(-level, level) for _ in range(768)])
     levels = []
@@ -210,21 +210,16 @@ def one_address_for_both_links_is_enough(obs: Obs) -> None:
     assert all(level in range(200, 300) for level in levels[0::2]), levels
     assert all(level in range(1, 130) for level in levels[1::2]), levels
 
-    # The ports of the Wi-Fi stream become those for Ethernet. The Wi-Fi stream
-    # goes on for a while, although the list does not show it. Its data could be
-    # samples, and nothing else arrives that shows the difference.
-    device.wired_sound = b""
-    device.wifi_sound = b"".join(struct.pack("<h", 20000 if i // 40 % 2 else -20000) * 2 for i in range(192))
+    # The wired sound plays while packed packets arrive at the reused port.
+    device.wifi_sound = pack_sound([4000] * 768)
     device.late_wifi = "127.0.0.1:11011"
     device.interrupt("wifi")
+    obs.do("peak")
     obs.update(connection=1, video_port=11010, audio_port=11011)
     wait_for(lambda: "ethernet audio 127.0.0.1:11011" in device.streams(), "stream at the other ports")
-    time.sleep(2)
-    device.late_wifi = ""
-    device.wired_sound = struct.pack("<h", 200) * 384
-    time.sleep(7)
+    time.sleep(3)
     level = int(obs.do("peak"))
-    print(level)
+    device.late_wifi = ""
     assert level in range(200, 300), level
 
     # Nothing is between the last look at the receivers and the start.

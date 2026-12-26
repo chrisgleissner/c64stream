@@ -49,7 +49,8 @@ def pack_sound(samples: list[int]) -> bytes:
     code = bytearray((len(bits) + 7) // 8)
     for at, bit in enumerate(bits):
         code[at >> 3] |= bit << (at & 7)
-    return bytes([0, 0]) + bytes(code)
+    # With the block number it would have the 770 bytes of a wired packet.
+    return bytes([0, 0]) + bytes(code) + bytes(len(code) == 766)
 
 
 FORMATS = {("ethernet", "video"): "raw", ("wifi", "video"): "context",

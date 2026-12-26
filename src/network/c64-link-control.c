@@ -420,25 +420,6 @@ bool c64_link_may_clean_up(struct c64_source *context)
     return context->no_stream_list && !c64_link_closing(context);
 }
 
-// Nobody is heard until the list names the sender again.
-static void c64_link_silence_sound(struct c64_source *context)
-{
-    (void)os_atomic_set_long(&context->sound_senders.rule, C64_SOUND_SILENT);
-    (void)os_atomic_set_long(&context->sound_senders.wired_ip, 0);
-    (void)os_atomic_set_long(&context->sound_senders.wifi_ip, 0);
-}
-
-static void c64_link_hear(struct c64_source *context, c64_sound_rule_t rule, uint32_t wired_ip, uint32_t wifi_ip)
-{
-    pthread_mutex_lock(&context->config_mutex);
-    if (!os_atomic_load_long(&context->link_device_changed)) { // else these are the senders of the previous device
-        (void)os_atomic_set_long(&context->sound_senders.wired_ip, (long)wired_ip);
-        (void)os_atomic_set_long(&context->sound_senders.wifi_ip, (long)wifi_ip);
-        (void)os_atomic_set_long(&context->sound_senders.rule, rule);
-    }
-    pthread_mutex_unlock(&context->config_mutex);
-}
-
 void c64_link_unanswered(struct c64_source *context)
 {
     context->link_started_ns = 0;
@@ -728,8 +709,7 @@ static bool c64_link_is_our_port(const char *destination)
 // Ends a stream of the other link that goes to the ports of the next start: an
 // earlier run of this source that was killed, or the source with other ports, has
 // left it. A stream to any other address or port is left alone.
-// Late packets must not be read as those of the new stream. Returns whether
-// it sent requests, so that the list has to be read again.
+// Returns whether it sent requests, so the list can be checked again.
 static bool c64_link_clear_ports(struct c64_source *context, const c64_rest_stream_t *streams, size_t count, bool wifi,
                                  const char *video_dest, const char *audio_dest)
 {
@@ -745,7 +725,6 @@ static bool c64_link_clear_ports(struct c64_source *context, const c64_rest_stre
     const struct c64_link_dests ours = {video_dest, audio_dest};
     (void)c64_link_stop_own_streams(context->rest_client, wifi ? NULL : &ours, wifi ? &ours : NULL,
                                     &context->retry_shutting_down, NULL);
-    context->sound_from_ns = c64_ports_note((uint32_t)atoi(strrchr(audio_dest, ':') + 1), !wifi);
     return true;
 }
 
@@ -795,11 +774,14 @@ static bool c64_link_start_wired_video(struct c64_source *context, const char *h
          c64_link_other_receiver(context, streams, count, false, video_dest, audio_dest, permitted))) {
         return false; // the next attempt tells who has it
     }
-    if (listed && (c64_link_active(context) != C64_LINK_ETHERNET || !context->streaming)) {
-        c64_link_silence_sound(context);
-    } else if (!listed) {
-        // Without an answer, only the packets tell whether the firmware has Wi-Fi streams.
-        c64_link_hear(context, list_status == 404 ? C64_SOUND_ANY_WIRED : C64_SOUND_UNPROVEN, 0, 0);
+    if (!listed) {
+        pthread_mutex_lock(&context->config_mutex);
+        if (!os_atomic_load_long(&context->link_device_changed)) {
+            os_atomic_set_bool(&context->sound_confirmed, true);
+        }
+        pthread_mutex_unlock(&context->config_mutex);
+    } else if (c64_link_active(context) != C64_LINK_ETHERNET || !context->streaming) {
+        os_atomic_set_bool(&context->sound_confirmed, false);
     }
     if (c64_link_closing(context)) {
         return false;
@@ -1075,7 +1057,7 @@ static bool c64_link_start_wifi_video(struct c64_source *context, const char *ho
         C64_LOG_INFO("" LINK_LOG_PREFIX " taking the Wi-Fi stream over from %s", permitted);
     }
     if (c64_link_active(context) != C64_LINK_WIFI || !context->streaming) {
-        c64_link_silence_sound(context);
+        os_atomic_set_bool(&context->sound_confirmed, false);
     }
     c64_stream_control_expect_palette(context);
     // Noted before the request: a start whose answer is lost may run.
@@ -1107,7 +1089,11 @@ bool c64_link_start_video(struct c64_source *context, const char *host, uint32_t
                           const char *audio_dest)
 {
     if (c64_link_is_receive_only(host)) {
-        c64_link_hear(context, C64_SOUND_UNPROVEN, 0, 0);
+        pthread_mutex_lock(&context->config_mutex);
+        if (!os_atomic_load_long(&context->link_device_changed)) {
+            os_atomic_set_bool(&context->sound_confirmed, true);
+        }
+        pthread_mutex_unlock(&context->config_mutex);
         return c64_stream_control_to(context, host, control_port, true, 0, video_dest);
     }
     context->ethernet_in_use = false;
@@ -1145,18 +1131,11 @@ static void c64_link_look_for_sound_later(struct c64_source *context)
     }
 }
 
-// Lets the sender be heard that the list names for our sound over this link.
-// Returns false without such an entry.
-static bool c64_link_hear_listed(struct c64_source *context, const c64_rest_stream_t *streams, size_t count, bool wifi,
-                                 const char *audio_dest)
+// Confirms the receiver and encoding of our sound over this link.
+static bool c64_link_confirm_sound(struct c64_source *context, const c64_rest_stream_t *streams, size_t count,
+                                   bool wifi, const char *audio_dest)
 {
     const c64_rest_stream_t *sound = c64_link_find_stream(streams, count, wifi, true);
-    struct in_addr address;
-    bool two_formats = false; // two streams go to one port from one address
-    for (size_t i = 0; sound && i < count; i++) {
-        two_formats |= &streams[i] != sound && !strcmp(streams[i].receiver, audio_dest) &&
-                       !strcmp(streams[i].source_ip, sound->source_ip);
-    }
     const bool ours = sound && !strcmp(sound->receiver, audio_dest);
     const bool known_format = ours && !strcmp(sound->encoding, wifi ? "rice" : "pcm");
     if (ours && !known_format && !os_atomic_load_bool(&context->sound_format_unknown)) {
@@ -1165,24 +1144,19 @@ static bool c64_link_hear_listed(struct c64_source *context, const c64_rest_stre
     if (os_atomic_set_bool(&context->sound_format_unknown, ours && !known_format) != (ours && !known_format)) {
         c64_source_request_properties_refresh(context);
     }
-    if (!known_format || inet_pton(AF_INET, sound->source_ip, &address) != 1 || two_formats) {
-        c64_link_silence_sound(context);
-        return false;
-    }
-    if (wifi) {
-        c64_link_hear(context, C64_SOUND_LISTED, 0, address.s_addr);
-        return true;
-    }
     pthread_mutex_lock(&context->config_mutex);
-    const bool known_device = context->expected_peer_ip_set && !os_atomic_load_long(&context->link_device_changed);
-    if (known_device && address.s_addr != context->expected_peer_ip) {
-        // The device was addressed by its Wi-Fi address or through a gateway.
-        context->learned_peer_ip = address.s_addr;
-        context->learned_peer_ip_set = true;
+    if (!os_atomic_load_long(&context->link_device_changed)) {
+        struct in_addr address;
+        if (known_format && !wifi && context->expected_peer_ip_set &&
+            inet_pton(AF_INET, sound->source_ip, &address) == 1 && address.s_addr != context->expected_peer_ip) {
+            // The list identifies the device's wired address.
+            context->learned_peer_ip = address.s_addr;
+            context->learned_peer_ip_set = true;
+        }
+        os_atomic_set_bool(&context->sound_confirmed, known_format);
     }
     pthread_mutex_unlock(&context->config_mutex);
-    c64_link_hear(context, C64_SOUND_LISTED, address.s_addr, 0);
-    return true;
+    return known_format;
 }
 
 bool c64_link_confirm(struct c64_source *context, const char *audio_dest)
@@ -1201,14 +1175,14 @@ bool c64_link_confirm(struct c64_source *context, const char *audio_dest)
     }
     const c64_rest_stream_t *picture = c64_link_find_stream(streams, count, wifi, false);
     if (picture && strcmp(picture->receiver, video_dest) != 0) {
-        c64_link_silence_sound(context);
+        os_atomic_set_bool(&context->sound_confirmed, false);
         c64_link_note_receivers(context, wifi ? NULL : picture->receiver, wifi ? picture->receiver : NULL);
         os_atomic_set_bool(&context->other_link_free, false);
         c64_link_set_status(context, wifi ? C64_LINK_STATUS_WIFI_IN_USE : C64_LINK_STATUS_ETHERNET_IN_USE, 0);
         return false;
     }
     if (picture && strcmp(picture->encoding, wifi ? "context" : "raw") != 0) {
-        c64_link_silence_sound(context);
+        os_atomic_set_bool(&context->sound_confirmed, false);
         C64_LOG_WARNING("" LINK_LOG_PREFIX " the format \"%s\" of the picture is unknown", picture->encoding);
         if (wifi) {
             return c64_link_wifi_refused(context, C64_LINK_STATUS_UNKNOWN_FORMAT, 0);
@@ -1216,7 +1190,7 @@ bool c64_link_confirm(struct c64_source *context, const char *audio_dest)
         c64_link_set_status(context, C64_LINK_STATUS_UNKNOWN_FORMAT, 0);
         return false;
     }
-    if (!c64_link_hear_listed(context, streams, count, wifi, audio_dest)) {
+    if (!c64_link_confirm_sound(context, streams, count, wifi, audio_dest)) {
         c64_link_look_for_sound_later(context);
     }
     return true;
@@ -1272,8 +1246,8 @@ void c64_link_retry_sound(struct c64_source *context, const char *host, uint32_t
             context->sound_retry_at_ns = 0; // another receiver has it and keeps it
             return;
         }
-        if (os_atomic_load_long(&context->sound_senders.rule) == C64_SOUND_SILENT &&
-            c64_link_hear_listed(context, streams, count, active == C64_LINK_WIFI, to)) {
+        if (!os_atomic_load_bool(&context->sound_confirmed) &&
+            c64_link_confirm_sound(context, streams, count, active == C64_LINK_WIFI, to)) {
             c64_link_look_for_sound_later(context);
             return; // it runs and was not heard
         }
@@ -1388,7 +1362,7 @@ void c64_link_stop_unused(struct c64_source *context)
 void c64_link_stopped(struct c64_source *context)
 {
     os_atomic_set_long(&context->active_link, C64_LINK_NONE);
-    c64_link_silence_sound(context);
+    os_atomic_set_bool(&context->sound_confirmed, false);
     c64_link_set_sound_refused(context, false);
     const long status = os_atomic_load_long(&context->link_status);
     if (status == C64_LINK_STATUS_ETHERNET || status == C64_LINK_STATUS_WIFI) {
@@ -1575,10 +1549,6 @@ const char *c64_link_status_text(struct c64_source *context, char *buffer, size_
     if ((status == C64_LINK_STATUS_WIFI || status == C64_LINK_STATUS_ETHERNET) &&
         os_atomic_load_bool(&context->sound_format_unknown)) {
         return obs_module_text("LinkStatusUnknownFormat");
-    }
-    if ((status == C64_LINK_STATUS_WIFI || status == C64_LINK_STATUS_ETHERNET) &&
-        os_atomic_load_bool(&context->sound_sender_unknown)) {
-        return obs_module_text("LinkStatusSoundSenderUnknown");
     }
     if (c64_link_is_in_use(status)) {
         char wired[sizeof(context->wired_other_receiver)];

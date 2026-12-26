@@ -130,7 +130,13 @@ bool c64_wifi_audio_decode(const uint8_t *data, size_t size, struct c64_wifi_aud
     if (block->first + block->pairs != block->size && (block->first || !divides)) {
         return false; // the second packet of a block ends with it
     }
-    // Up to the last byte, whose unused bits are 0.
+    // Up to the last byte, whose unused bits are 0. One more byte of 0 keeps a packet from the size of an Ethernet one.
+    if ((reader.at + 7) / 8 == C64_WIFI_AUDIO_WIRED_SIZE) {
+        if (size != C64_WIFI_AUDIO_WIRED_SIZE + 1 || data[size - 1] != 0) {
+            return false;
+        }
+        size--;
+    }
     return (reader.at + 7) / 8 == size && ((reader.at & 7) == 0 || (data[size - 1] >> (reader.at & 7)) == 0);
 }
 

@@ -34,6 +34,7 @@ extern "C" {
 #define C64_WIFI_AUDIO_HEADER_SIZE 4
 #define C64_WIFI_AUDIO_OPENING_SIZE 2 // the device opens every stream with a packet of this size
 #define C64_WIFI_AUDIO_MAX_PACKET_SIZE 1440
+#define C64_WIFI_AUDIO_WIRED_SIZE 770 // of an Ethernet packet, and never of a Wi-Fi packet
 #define C64_WIFI_AUDIO_BLOCK_PAIRS 384    // 8 ms at 48 kHz; half of it at 24 kHz
 #define C64_WIFI_AUDIO_OUT_PAIRS 192      // pairs in an Ethernet audio packet
 #define C64_WIFI_AUDIO_OUT_SIZE (2 + 4 * C64_WIFI_AUDIO_OUT_PAIRS)

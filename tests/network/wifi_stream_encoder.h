@@ -214,5 +214,9 @@ static size_t wifi_enc_sound(const int16_t *pairs, unsigned first, uint16_t numb
         }
     }
     *next = n;
+    if ((b.bits + 7) / 8 == 770) { // the size of an Ethernet packet
+        out[770] = 0;
+        return 771;
+    }
     return (b.bits + 7) / 8;
 }
