@@ -531,12 +531,27 @@ static void ethernet_without_packets_does_not_take_over(void)
     assert(c64_link_stream_is_healthy(g_ctx, VIDEO_DEST));
     assert(!c64_link_stream_is_healthy(g_ctx, "192.0.2.11:21000"));
 
-    // A refusal costs one request.
+    // A refusal costs two requests: the list and the start.
     g_ctx->stream_link.probe_at_ns = 1;
     FAKE_SET(&g_device, wired_status, 503);
     fake_wifi_clear_log(&g_device);
     assert(!c64_link_probe_ethernet(g_ctx));
-    assert(g_device.requests == 1);
+    assert(g_device.requests == 2);
+    tear_down();
+}
+
+static void wired_stream_of_another_receiver_is_left_alone(void)
+{
+    set_up();
+    start_on_wifi();
+    g_ctx->stream_link.probe_at_ns = 1;
+    FAKE_SET(&g_device, wired_status, 200);
+    pthread_mutex_lock(&g_device.lock);
+    snprintf(g_device.receiver[FAKE_ETHERNET][FAKE_VIDEO], sizeof(g_device.receiver[0][0]), "192.0.2.77:11000");
+    pthread_mutex_unlock(&g_device.lock);
+    assert(!c64_link_probe_ethernet(g_ctx));
+    assert(receives(FAKE_ETHERNET, FAKE_VIDEO, "192.0.2.77:11000"));
+    assert(g_ctx->link_probe_at_ns > os_gettime_ns());
     tear_down();
 }
 
@@ -840,6 +855,7 @@ int main(void)
     RUN_TEST(refusal_of_a_running_stream_counts);
     RUN_TEST(ethernet_takes_over_when_its_packets_arrive);
     RUN_TEST(ethernet_without_packets_does_not_take_over);
+    RUN_TEST(wired_stream_of_another_receiver_is_left_alone);
     RUN_TEST(a_try_of_ethernet_is_requested_when_due);
     RUN_TEST(other_address_of_the_device_is_used_while_needed);
     RUN_TEST(settings_are_checked);

@@ -479,9 +479,15 @@ bool c64_link_probe_ethernet(struct c64_source *context)
     }
     os_atomic_set_long(&context->wired_probe_packets, 0);
     bool arrived = false;
-    if (c64_rest_stream_probe(context->rest_client, context->wifi_video_dest)) {
-        c64_rest_stream_t streams[C64_LINK_MAX_STREAMS];
-        size_t count = 0;
+    c64_rest_stream_t streams[C64_LINK_MAX_STREAMS];
+    size_t count = 0;
+    bool free_to_try = c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, NULL);
+    if (free_to_try) {
+        // The wired stream has one receiver too; a start would take it away.
+        const c64_rest_stream_t *running = c64_link_find_stream(streams, count, false, false);
+        free_to_try = !running || !strcmp(running->receiver, context->wifi_video_dest);
+    }
+    if (free_to_try && c64_rest_stream_probe(context->rest_client, context->wifi_video_dest)) {
         struct in_addr sender;
         if (c64_rest_stream_list(context->rest_client, streams, C64_LINK_MAX_STREAMS, &count, NULL, NULL)) {
             const c64_rest_stream_t *wired = c64_link_find_stream(streams, count, false, false);
