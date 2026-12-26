@@ -263,6 +263,8 @@ The c64stream plugin employs a multi-layered testing approach to ensure correctn
 
 - `tests/test_properties_ini_defaults.c` - Validates properties configuration system
 - Tests for protocol parsing, packet handling, color conversion
+- `tests/network/test_c64_wifi_*.c`, `test_c64_stream_link.c`, `test_c64_link_*.c` - Streams over Wi-Fi and the choice of
+  the connection (see [wifi-streams.md](internals/wifi-streams.md))
 
 **Running unit tests:**
 

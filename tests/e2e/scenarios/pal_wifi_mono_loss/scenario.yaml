@@ -1,0 +1,31 @@
+# 2 % of the packets of a mono stream at 24 kHz are lost. Lost sound is filled
+# with similar sound, so the recording keeps its length and has no clicks.
+name: PAL over Wi-Fi, mono at 24 kHz with 2 % loss
+format: PAL
+preset: Default
+disable_pops: true
+skip_frame_logic_validation: true
+mock_rest_enabled: true
+network_simulation:
+  seed: 64
+  loss_percent: 2
+  audio_packet_set: sine1k
+  link:
+    ethernet: false
+    channel_mode: mono
+    sample_rate: 24000
+overrides:
+  c64_host: 127.0.0.2 # the Wi-Fi address; the wired one is silent without the cable
+  stream_control_transport: 0 # Auto
+  connection: 2 # Wi-Fi
+  wifi_channel_mode: mono
+  wifi_sample_rate: 24000
+  record_video: true
+  record_audio: true
+assertions:
+  - record_audio
+  - recording_click
+  - link_log
+thresholds:
+  link_log:
+    expected: "Wi-Fi"

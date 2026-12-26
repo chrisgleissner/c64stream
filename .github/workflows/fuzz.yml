@@ -72,6 +72,15 @@ jobs:
           echo "Configured fuzz duration: ${FUZZ_DURATION}s (event: ${{ github.event_name }})"
           ./tests/script/fuzz/fuzz.sh "${FUZZ_DURATION}"
 
+      # The decoders are small: a few minutes reach every branch.
+      - name: Run Wi-Fi stream fuzzing
+        env:
+          FUZZ_TARGET: wifi_stream_fuzz
+          FUZZ_JOBS: "2"
+        run: |
+          : Run Wi-Fi stream fuzzing
+          ./tests/script/fuzz/fuzz.sh 120
+
       # libFuzzer adds every input that finds new coverage, so the corpus grows
       # by hundreds of MB per run. -merge=1 keeps only the inputs needed for the
       # coverage reached so far. The merged corpus replaces the working corpus

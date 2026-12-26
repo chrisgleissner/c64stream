@@ -214,12 +214,18 @@ target_sources(
     src/util/c64-file.c
     src/util/c64-version.c
     src/audio/c64-audio.c
+    src/audio/c64-audio-guard.c
     src/audio/c64-audio-timeline.c
+    src/audio/c64-wifi-audio.c
     src/network/c64-rest-client.c
     src/network/c64-network.c
     src/network/c64-network-buffer.c
     src/network/c64-protocol.c
+    src/network/c64-link-control.c
+    src/network/c64-retry.c
     src/network/c64-stream-control.c
+    src/network/c64-stream-link.c
+    src/network/c64-wifi-video.c
     src/video/c64-video.c
     src/video/c64-effect-afterglow.c
     src/video/c64-effect-geometry.c
@@ -238,6 +244,7 @@ target_sources(
     src/record/c64-record-frames.c
     src/ui/c64-interact-key.c
     src/ui/c64-properties.c
+    src/ui/c64-link-properties.c
     src/ui/c64-properties-refresh.c
     src/ui/c64-playlist-window.c
     src/ui/c64-keyboard.c

@@ -24,6 +24,7 @@ The plugin connects directly to the Ultimate's network interface, eliminating th
 - **Built-in recording + diagnostics**: Record BMP frames, AVI video, and WAV audio, plus optional CSV timing logs (`obs.csv` / `network.csv`) for debugging.
 - **Keyboard capture**: Click the `Interact` button below the preview to type directly into the C64.
 - **Script-based automation**: C64Script, a BASIC-inspired language for programmatic control of your stream ([tutorial](doc/c64script/c64script-tutorial.md)).
+- **Ethernet or Wi-Fi**: Uses Ethernet when the device can be reached over it and Wi-Fi otherwise (Wi-Fi needs [firmware with Wi-Fi streams](#ethernet-and-wi-fi)).
 - **Saved devices**: Save network-only device profiles and switch from the Device list without retyping a host.
 
 ## Contents
@@ -46,6 +47,7 @@ The plugin connects directly to the Ultimate's network interface, eliminating th
     - [General](#general)
     - [Network](#network)
       - [Device Management](#device-management)
+      - [Ethernet and Wi-Fi](#ethernet-and-wi-fi)
     - [Recording](#recording)
     - [Recording Options](#recording-options)
       - [File Organization](#file-organization)
@@ -91,7 +93,7 @@ The plugin connects directly to the Ultimate's network interface, eliminating th
 - [OBS Studio 32.0.1](https://obsproject.com/download) or above.
 - A computer that meets the [OBS system requirements](https://obsproject.com/kb/system-requirements).
 - A [Commodore 64 Ultimate](https://www.commodore.net/) or [Ultimate 64](https://ultimate64.com/) from which you will stream.
-- An Ethernet cable. The Ultimate device must be connected via its [Ethernet port](https://1541u-documentation.readthedocs.io/en/latest/howto/wifi.html#functionality-available-on-wifi). The OBS computer may connect via Wi-Fi if both are on the same network, but using Ethernet all the way to OBS is recommended for the most stable connection.
+- An Ethernet cable from the [Ethernet port](https://1541u-documentation.readthedocs.io/en/latest/howto/wifi.html#functionality-available-on-wifi) of the Ultimate device to your network. A device whose firmware can stream over Wi-Fi also works without the cable, see [Ethernet and Wi-Fi](#ethernet-and-wi-fi). The OBS computer may connect via Wi-Fi if both are on the same network. Ethernet all the way to OBS gives the most stable connection.
 
 > [!NOTE]
 > The plugin has been **verified to work** on the systems listed below. Other environments have not been verified and are not supported explicitly, but community contributions are always welcome.
@@ -113,7 +115,7 @@ First, connect the C64U to the same local network as the computer running OBS an
 3. Turn on your C64U.
 4. Enter its menu by holding the **Commodore** (C=) key whilst pressing **RESTORE**.
 5. Press **F1** to enter the configuration section.
-6. Use the cursor keys to navigate to **WIRED NETWORK SETUP** and press **RETURN**.
+6. Use the cursor keys to navigate to **WIRED NETWORK SETUP** and press **RETURN**. (Without a cable, set up the Wi-Fi connection of the device instead.)
 7. Confirm that an address appears to the right of **Active IP address** (for example, **192.168.x.y**). With C64 Stream 1.2.0 or later, device discovery normally finds this address automatically. Keep a note of it as the manual-configuration fallback.
 
 Now let's activate the network services that C64 Stream requires so it can connect to your C64U:
@@ -150,6 +152,8 @@ If you are using Windows Firewall and block all incoming connections, you may ha
 ```powershell
 New-NetFirewallRule -DisplayName "C64 Stream" -Direction Inbound -Protocol UDP -LocalPort 11000,11001 -RemoteAddress 192.168.1.64 -Action Allow
 ```
+
+Streams over Wi-Fi go to the ports 11010 (Video) and 11011 (Audio), always 10 above the configured ones. If you use them, set `-LocalPort 11000,11001,11010,11011` and `-RemoteAddress 192.168.1.64,192.168.1.65`, with the Ethernet and the Wi-Fi address of the device.
 
 #### Windows (ARM64)
 
@@ -332,21 +336,48 @@ Instead of typing a host/IP every time, the plugin keeps a small **device regist
 - **Delete Device:** Removes the selected device from the list (does not affect the physical device).
 - **Find Devices (C64 Stream 1.2.0+):** Above the **Device** drop-down, scans the local network for devices. The button label switches to **Finding Devices...** while a scan is running. If it cannot find a device, enter its IP address manually in **C64U Host** instead.
 
-Each entry shows the device's IP in parentheses, e.g. `u64 (192.168.1.13)`; devices that require a password are additionally marked, e.g. `c64u (192.168.1.167, Password)`. If one Ultimate answers on both Ethernet and Wi-Fi, it is listed once. Video and audio may arrive from a different address of the device than the one you selected (the C64 Ultimate always streams from its Ethernet port); C64 Stream confirms over REST that the sender is the same device and accepts it, so entering the Wi-Fi address in **C64U Host** works too.
+Each entry shows the device's IP in parentheses, e.g. `u64 (192.168.1.13)`; devices that require a password are additionally marked, e.g. `c64u (192.168.1.167, Password)`. If one Ultimate answers on both Ethernet and Wi-Fi, it is listed once. Video and audio may arrive from a different address of the device than the one you selected (over Ethernet, for example, when you entered its Wi-Fi address); C64 Stream asks the sender for its hardware ID, without sending the password, and accepts it if it is the same device, so entering the Wi-Fi address in **C64U Host** works too. If the device does not tell its ID, for example because it has a network password and its **Ultimate Ident Service** is off, C64 Stream stops and restarts its stream, at most every 30 seconds while no picture arrives, and accepts the sender if its packets end with the stop.
 
 Switching between devices in the **Device** list is near-instant: the new device is started first while the old picture keeps running, and the old device is stopped afterwards. Switching to a device that is switched off shows the C64 Stream logo until it comes back.
 
 - **C64U Host:** Hostname or IP address of the currently selected device (default: `c64u`), or set to `0.0.0.0` to accept streams from any C64 Ultimate on your network (requires manual control from the device)
 - **C64U Password:** Network password for REST `X-Password` header authentication. Leave empty if authentication is disabled
 - **Stream Control Transport:** How start/stop streaming commands are sent to the device. **Auto** (default) prefers REST and falls back to the legacy protocol if REST is unavailable; **Force REST** and **Force Legacy** pin one transport for troubleshooting.
+- **Connection:** **Automatic** (default), **Ethernet** or **Wi-Fi**, see [Ethernet and Wi-Fi](#ethernet-and-wi-fi)
 - **DNS resolution details:**
   - **Default:** `192.168.1.1` (most common home router DNS server)
   - **Fallback:** If router DNS fails, the plugin tries standard DNS servers
   - **Enhanced resolution:** The plugin uses multiple resolution strategies for maximum compatibility
 - **OBS IP:** IP address where C64 Ultimate sends streams (auto-detected by default)
 - **Auto-detect OBS IP:** Automatically detect and use OBS server IP in streaming commands (recommended)
-- **Video Port** / **Audio Port:** Use the default ports (11000 / 11001) unless network conflicts require different values
+- **Video Port** / **Audio Port:** Use the default ports (11000 / 11001) unless network conflicts require different values. Streams over Wi-Fi use the ports 10 above (11010 / 11011)
 - **Buffer Delay (millis):** Sets the network buffer for incoming UDP packets arriving from the C64 Ultimate (0–500 ms, default 10 ms). The buffer size is expressed in milliseconds to represent the time-based delay it introduces, compensating for packet loss, reordering, and variable network latency. Larger buffers improve stability under high-latency or congested conditions but increase end-to-end delay.
+
+#### Ethernet and Wi-Fi
+
+With **Connection** set to **Automatic**, the device streams over Ethernet when this computer can be reached that way, and over Wi-Fi otherwise. When the cable is pulled, the stream goes on over Wi-Fi after some seconds. When Ethernet works again, the stream goes back to it. Nothing needs to be set for this: when the device stops answering, C64 Stream searches the local network for its Wi-Fi address. It does not find the device if its Wi-Fi is in another network, or if it has a network password and its **Ultimate Ident Service** is off. To stream without the cable in that case, enter the Wi-Fi address of the device in **C64U Host**. Choose **Ethernet** or **Wi-Fi** to use only that connection.
+
+**Connection in use** shows which one carries the stream. If there is none, or if Wi-Fi loses packets, it shows the reason and what helps.
+
+Streams over Wi-Fi need:
+
+- An Ultimate 64, Ultimate 64 Elite II or C64 Ultimate with a firmware that has the `start_wifi` calls in its REST API. Other firmware streams over Ethernet as usual.
+- **Web Remote Control Service** enabled on the device, and **Stream Control Transport** set to **Auto** or **Force REST**.
+
+These options apply to Wi-Fi only and are hidden while **Connection** is **Ethernet**:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| **Wi-Fi Sound Channels** | Automatic | **Automatic** sends one channel while left and right are practically the same. **Stereo** always sends both. **Mono** always sends the mean of both. |
+| **Wi-Fi Sample Rate** | 48 kHz | **24 kHz** halves the amount of sound data and removes the highest treble. |
+| **Wi-Fi Frame Interval** | 1 | Sends at most one frame in this many. 1 sends every frame that the link can carry. |
+| **Send Palette over Wi-Fi** | Off | Sends the colors of the device with the picture. Used while **Palette** is **Follow device**, which always requests them. |
+
+The picture has the same pixels over both connections. The sound over Wi-Fi is the same too, unless you choose Mono or 24 kHz. Lost sound is filled with similar sound, so sound and picture stay together. Effects, recording and CSV logs work alike on both connections.
+
+Over Wi-Fi, picture and sound are shown 80 ms later than over Ethernet (with the default **Buffer Delay**). This leaves time to fill lost sound and to bridge short pauses of the network.
+
+The device can stream to two receivers at once: one over Ethernet and one over Wi-Fi. C64 Stream does not interrupt a stream that another program or computer receives. **Automatic** uses the connection that is free. If there is none, **Connection in use** shows the addresses of the receivers, and **Take Over Stream** sends the stream to this computer instead. The device ends the other stream first, so if it then cannot start the new one, neither computer receives it. Firmware without the `start_wifi` calls does not tell who receives a stream, so there a start replaces the other receiver.
 
 ---
 
@@ -743,8 +774,9 @@ Common effect-layout automation examples:
 
 - Verify that both IP addresses are correct
 - Check Ultimate device has data streaming enabled
-- Confirm firewall allows UDP traffic on configured ports. If the firewall rule is restricted to the device's address, include both its Ethernet and Wi-Fi addresses
+- Confirm firewall allows UDP traffic on configured ports. Streams over Wi-Fi use the ports 10 above them. If the firewall rule is restricted to the device's address, include both its Ethernet and Wi-Fi addresses
 - **macOS:** allow OBS in **System Settings → Privacy & Security → Local Network**. Without this permission macOS blocks OBS from reaching devices on your LAN, so **Find Devices** finds nothing and streams cannot be started
+- **Connection in use** in the source properties names the reason when neither Ethernet nor Wi-Fi works. The OBS log has the same text on lines that start with `CONNECTION:`
 - The OBS log shows a `DEVICE: discovery probed …` line per scan and a `Device switch from …` line per device switch, with the pause it caused
 
 ### Lost / Repeated Frames?
@@ -770,6 +802,7 @@ Common effect-layout automation examples:
 
 - Network latency should be <100ms for optimal performance
 - Check for network congestion or Wi-Fi interference
+- When the device streams over Wi-Fi with losses: move it closer to the access point, choose **Mono**, **24 kHz** or a larger **Wi-Fi Frame Interval**, or update the Wi-Fi module of the device to the version that belongs to its firmware
 - Consider wired Ethernet connection for stability
 
 ### Hostname not resolving?
@@ -833,6 +866,7 @@ The plugin uses a `properties.ini` file to provide default settings for connecti
 - **Control Port**: `64` (the standard C64 Ultimate control port)
 - **DNS Server IP**: `192.168.1.1` (common router DNS)
 - **Video Port** / **Audio Port**: `11000` / `11001` (C64 Ultimate streaming ports)
+- **Connection**: `automatic` (or `ethernet`, `wifi`), with the Wi-Fi options `wifi_channel_mode`, `wifi_sample_rate`, `wifi_frame_interval` and `wifi_palette`
 
 These settings work out-of-the-box with most C64 Ultimate setups. You can override any of these settings directly in the OBS source properties if your setup differs.
 

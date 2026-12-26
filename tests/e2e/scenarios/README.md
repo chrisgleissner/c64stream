@@ -90,6 +90,7 @@ disable_pops: true
 | `palette_stability` | Verify palette colors don't drift over time                      |
 | `sharp_pixels`      | Verify pixel sharpness when effects disabled                     |
 | `script_status`     | Verify an auto-started C64Script completed successfully          |
+| `link_log`          | Verify the order of connections in the OBS log (`expected`, `lossless`, `other_address`) |
 
 ## Available Scenarios
 
@@ -108,6 +109,9 @@ disable_pops: true
 | ntsc_effects_sharp_scanlines | NTSC   | Default        | video_quality, audio, scanlines                  |
 | ntsc_phosphor_glow           | NTSC   | Phosphor Glow  | video_quality, audio, afterglow, scanlines       |
 | ntsc_vintage_tv              | NTSC   | Vintage TV     | video_quality, audio, afterglow, scanlines       |
+| ntsc_wifi                    | NTSC   | Default        | video_quality, audio, frame_progression, record_*, link_log |
+| ntsc_link_change             | NTSC   | Default        | video_quality, link_log                          |
+| pal_wifi_mono_loss           | PAL    | Default        | record_audio, recording_click, link_log          |
 | ntsc_arcade_cabinet          | NTSC   | Arcade Cabinet | video_quality, audio, scanlines                  |
 | ntsc_palette_vibrant         | NTSC   | Default        | video_quality, audio, palette_mapping            |
 | ntsc_palette_muted           | NTSC   | Default        | video_quality, audio, palette_mapping            |

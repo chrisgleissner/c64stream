@@ -24,6 +24,7 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-color.h"
 #include "c64-keyboard.h"
 #include "c64-playlist-window.h"
+#include "c64-link-properties.h"
 #include "c64-properties-refresh.h"
 #include "c64-rest-client.h"
 #include "c64-script-executor.h"
@@ -1822,6 +1823,8 @@ obs_properties_t *c64_create_properties(void *data)
         obs_properties_add_text(network_props, "c64_password", obs_module_text("C64UPassword"), OBS_TEXT_PASSWORD);
     obs_property_set_long_description(password_prop, obs_module_text("C64UPassword.Description"));
 
+    c64_link_properties_add(network_props, context);
+
     obs_property_t *stream_transport = obs_properties_add_list(network_props, "stream_control_transport",
                                                                obs_module_text("StreamControlTransport"),
                                                                OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
@@ -2753,6 +2756,7 @@ static bool c64_export_settings_to_ini(obs_data_t *settings, const char *path)
     fprintf(f, "audio_port=%d\n", audio_port);
     fprintf(f, "control_port=%d\n", control_port);
     fprintf(f, "buffer_delay_ms=%d\n", buffer_delay_ms);
+    c64_link_properties_write_ini(settings, f);
     fprintf(f, "\n");
 
     fprintf(f, "[recording]\n");
@@ -2844,7 +2848,9 @@ static bool c64_apply_ini_to_settings(obs_data_t *settings, const char *path)
         trim_config_string(key);
         trim_config_string(value);
 
-        if (strcmp(key, "dns_server_ip") == 0) {
+        if (c64_link_properties_read_ini(settings, key, value, false, true)) {
+            continue;
+        } else if (strcmp(key, "dns_server_ip") == 0) {
             obs_data_set_string(settings, "dns_server_ip", value);
         } else if (strcmp(key, "c64_host") == 0) {
             obs_data_set_string(settings, "c64_host", value);
@@ -3008,6 +3014,7 @@ void c64_set_property_defaults(obs_data_t *settings)
     obs_data_set_default_string(settings, "dns_server_ip", "192.168.1.1");
     obs_data_set_default_string(settings, "c64_host", C64_DEFAULT_HOST);
     obs_data_set_default_string(settings, "c64_password", "");
+    c64_link_properties_set_defaults(settings);
     obs_data_set_default_int(settings, "stream_control_transport", C64_STREAM_TRANSPORT_AUTO);
     obs_data_set_default_bool(settings, "joystick_mode_active", false);
     obs_data_set_default_int(settings, "joystick_emulation_port", 2);
@@ -3879,7 +3886,9 @@ bool c64_load_configuration(obs_data_t *settings)
         }
 
         // Apply configuration based on key name
-        if (strcmp(key, "c64_host") == 0) {
+        if (c64_link_properties_read_ini(settings, key, value, true, ci_enforced)) {
+            loaded_settings++;
+        } else if (strcmp(key, "c64_host") == 0) {
             c64_set_string(settings, "c64_host", value, ci_enforced);
             C64_LOG_INFO("Config: c64_host = %s", value);
             loaded_settings++;

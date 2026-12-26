@@ -92,8 +92,11 @@ class NetworkTimingValidator:
                     f"{stream_name} spacing mean unusually large: {mean_us:.1f}us > {max_mean:.1f}us"
                 )
 
-        check_spacing('Video', video_stats, expected_video_interval_us)
-        check_spacing('Audio', audio_stats, expected_audio_interval_us)
+        # Packets over Wi-Fi hold whole blocks and parts of coded pictures, so
+        # their spacing says nothing about the sender.
+        if not network_simulation.get('link'):
+            check_spacing('Video', video_stats, expected_video_interval_us)
+            check_spacing('Audio', audio_stats, expected_audio_interval_us)
 
         # Injected loss/duplication/burst outages perturb receive-side spacing, so the
         # strict "no simulation" p99/out-of-order checks only apply when none are active.

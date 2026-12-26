@@ -30,6 +30,40 @@ components:
           type: array
           items:
             type: string
+    StreamsResponse:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          properties:
+            streams:
+              type: array
+              items:
+                type: object
+                properties:
+                  stream:
+                    type: string
+                    enum: [video, audio, debug]
+                  interface:
+                    type: string
+                    enum: [ethernet, wifi]
+                  source_ip:
+                    type: string
+                  ip:
+                    type: string
+                    description: Receiver with its port.
+                  stops_in_ms:
+                    type: integer
+                    description: 0 when the stream has no end.
+                  encoding:
+                    type: string
+                  frame_interval:
+                    type: integer
+                  palette:
+                    type: integer
+                  sample_rate:
+                    type: integer
+                  channel_mode:
+                    type: string
     VersionResponse:
       allOf:
         - $ref: '#/components/schemas/ErrorResponse'
@@ -985,6 +1019,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The receiver was not found
+        '503':
+          description: The Ethernet port has no link or no address
   /v1/streams/{stream}:stop:
     put:
       summary: Stop data stream
@@ -995,6 +1033,112 @@ paths:
           schema:
             type: string
             enum: [video, audio, debug]
+      responses:
+        '200':
+          description: Stream stopped
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/streams:
+    get:
+      summary: List running data streams
+      responses:
+        '200':
+          description: The running streams
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamsResponse'
+  /v1/streams/video:start_wifi:
+    put:
+      summary: Start the video stream over Wi-Fi
+      parameters:
+        - in: query
+          name: ip
+          required: true
+          schema:
+            type: string
+          description: Address of a single receiver with optional port (ip[:port]).
+        - in: query
+          name: frame_interval
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 255
+            default: 1
+          description: Send at most one frame in this many.
+        - in: query
+          name: palette
+          schema:
+            type: integer
+            enum: [0, 1]
+            default: 0
+          description: 1 also sends the palette.
+      responses:
+        '200':
+          description: Stream started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Invalid option or receiver
+        '404':
+          description: The receiver was not found, or the firmware has no streams over Wi-Fi
+        '501':
+          description: The FPGA image has no streams over Wi-Fi
+        '503':
+          description: Wi-Fi is down, or an earlier stream is still ending
+  /v1/streams/audio:start_wifi:
+    put:
+      summary: Start the audio stream over Wi-Fi
+      parameters:
+        - in: query
+          name: ip
+          required: true
+          schema:
+            type: string
+          description: Address of a single receiver with optional port (ip[:port]).
+        - in: query
+          name: channel_mode
+          schema:
+            type: string
+            enum: [auto, stereo, mono]
+            default: auto
+          description: Auto sends one channel while left and right are practically the same.
+        - in: query
+          name: sample_rate
+          schema:
+            type: integer
+            enum: [24000, 48000]
+            default: 48000
+          description: Sample rate in Hz.
+      responses:
+        '200':
+          description: Stream started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Invalid option or receiver
+        '404':
+          description: The receiver was not found, or the firmware has no streams over Wi-Fi
+        '501':
+          description: The FPGA image has no streams over Wi-Fi
+        '503':
+          description: Wi-Fi is down, or an earlier stream is still ending
+  /v1/streams/{stream}:stop_wifi:
+    put:
+      summary: Stop a data stream over Wi-Fi
+      parameters:
+        - in: path
+          name: stream
+          required: true
+          schema:
+            type: string
+            enum: [video, audio]
       responses:
         '200':
           description: Stream stopped

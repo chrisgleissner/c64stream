@@ -236,9 +236,35 @@ static bool test_discovery_preserves_migrated_profile(void)
     return true;
 }
 
+// Data to a group or to a whole network is not for this computer alone.
+static bool test_owned_ports(void)
+{
+    const socket_t sock = c64_create_udp_socket(0, NULL);
+    struct sockaddr_in bound = {0};
+    socklen_t size = sizeof(bound);
+    CHECK(getsockname(sock, (struct sockaddr *)&bound, &size) == 0);
+    const uint32_t port = ntohs(bound.sin_port);
+    CHECK(c64_owns_udp_port("127.0.0.1", port));
+    static const char *const others[] = {"239.0.1.64",      "224.0.0.1", "239.255.255.250", "255.255.255.255",
+                                         "127.255.255.255", "0.0.0.0",   "192.0.2.10",      "none"};
+    for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+        if (c64_owns_udp_port(others[i], port)) {
+            fprintf(stderr, "owned: %s\n", others[i]);
+            return false;
+        }
+    }
+    close(sock);
+    return true;
+}
+
 int main(void)
 {
-#ifndef _WIN32
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        return 1;
+    }
+#else
     char root[] = "/tmp/c64-device-scan-test-XXXXXX";
     if (!mkdtemp(root)) {
         return 1;
@@ -250,9 +276,10 @@ int main(void)
     if (!c64_device_registry_init()) {
         return 1;
     }
-    if (!test_product_matching() || !test_error_envelope() || !test_prefix_clamp_and_own_address() ||
-        !test_selection_apply_policy() || !test_profile_identification() || !test_apply_scan_results_supersession() ||
-        !test_rescan_preserves_saved_settings() || !test_discovery_preserves_migrated_profile()) {
+    if (!test_owned_ports() || !test_product_matching() || !test_error_envelope() ||
+        !test_prefix_clamp_and_own_address() || !test_selection_apply_policy() || !test_profile_identification() ||
+        !test_apply_scan_results_supersession() || !test_rescan_preserves_saved_settings() ||
+        !test_discovery_preserves_migrated_profile()) {
         return 1;
     }
     puts("c64 device scan tests passed");

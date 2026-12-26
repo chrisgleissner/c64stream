@@ -13,6 +13,8 @@
 #endif
 
 #include "c64-record-video.h"
+#include "c64-record-writer.h"
+#include "c64-types.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -85,6 +87,59 @@ static void write_and_validate_segment(const char *path, uint32_t w, uint32_t h,
     free(buf);
 }
 
+/* Frames that a Wi-Fi stream leaves out are repeated in the AVI, so that the
+ * picture lasts as long as the sound. */
+static void repeats_fill_the_avi(const char *path)
+{
+    enum { WIDTH = 4, HEIGHT = 2, FRAME = WIDTH * HEIGHT * 3, CHUNK = 8 + FRAME };
+    struct c64_source *context = calloc(1, sizeof(*context));
+    assert(context != NULL);
+    pthread_mutex_init(&context->recording_mutex, NULL);
+    context->record_video = true;
+    context->avi_segment_width = WIDTH;
+    context->avi_segment_height = HEIGHT;
+    context->avi_segment_fps = 50.125;
+    context->bgr_frame_buffer = malloc(FRAME);
+    context->video_file = fopen(path, "wb+");
+    assert(context->bgr_frame_buffer != NULL && context->video_file != NULL);
+    c64_video_write_avi_header(context->video_file, WIDTH, HEIGHT, 50.125);
+    const long start = ftell(context->video_file);
+    assert(c64_record_writer_start(context));
+
+    /* Nothing recorded yet: nothing to repeat. */
+    c64_video_record_repeats(context, 3);
+    assert(context->avi_segment_frames == 0 && context->recorded_frames == 0);
+
+    memset(context->bgr_frame_buffer, 0x5a, FRAME);
+    assert(c64_record_writer_enqueue_avi_frame(context, context->bgr_frame_buffer, FRAME, 1));
+    context->avi_segment_frames = 1;
+    context->recorded_frames = 1;
+    c64_video_record_repeats(context, 60);
+    c64_video_record_repeats(context, 0);
+    assert(context->avi_segment_frames == 61 && context->recorded_frames == 61);
+    assert(context->avi_segment_bytes == 60 * CHUNK);
+
+    /* A segment that would pass its limit is left as it is. */
+    context->avi_segment_bytes = C64_AVI_SEGMENT_LIMIT_BYTES - CHUNK;
+    c64_video_record_repeats(context, 2);
+    assert(context->avi_segment_frames == 61);
+
+    c64_record_writer_stop(context);
+    fseek(context->video_file, 0, SEEK_END);
+    assert(ftell(context->video_file) == start + 61 * CHUNK);
+    fseek(context->video_file, start + 60 * CHUNK, SEEK_SET);
+    uint8_t chunk[CHUNK];
+    assert(fread(chunk, 1, CHUNK, context->video_file) == CHUNK);
+    assert(memcmp(chunk, "00db", 4) == 0 && rd_u32(chunk + 4) == FRAME);
+    assert(chunk[8] == 0x5a && chunk[CHUNK - 1] == 0x5a);
+
+    fclose(context->video_file);
+    remove(path);
+    free(context->bgr_frame_buffer);
+    pthread_mutex_destroy(&context->recording_mutex);
+    free(context);
+}
+
 int main(void)
 {
     /* 1. Rollover decision: no roll below the (lowered) limit, roll once the
@@ -143,6 +198,7 @@ int main(void)
 
     remove(seg0);
     remove(seg1);
+    repeats_fill_the_avi(seg0);
     remove(dir);
 
     printf("test_c64_avi_segments: PASS\n");

@@ -10,6 +10,7 @@ See <https://www.gnu.org/licenses/> for details.
 #undef NDEBUG
 #endif
 
+#include "c64-link-control.h"
 #include "c64-stream-control.h"
 #include "c64-rest-client.h"
 #include "c64-types.h"
@@ -59,6 +60,9 @@ static struct {
     char last_destination[256];
 } g_legacy;
 
+// Whether the device lists its streams, which firmware with Wi-Fi streams does.
+static bool g_stream_list_ok;
+
 static int g_dummy_client_marker;
 static c64_rest_client_t *const kDummyClient = (c64_rest_client_t *)&g_dummy_client_marker;
 
@@ -67,6 +71,7 @@ static void reset_stubs(void)
     memset(&g_rest, 0, sizeof(g_rest));
     memset(&g_legacy, 0, sizeof(g_legacy));
     g_legacy.ok = true;
+    g_stream_list_ok = false;
 }
 
 // Follow-device tests take palette_mutex, which a zeroed struct does not initialize on every platform.
@@ -120,6 +125,23 @@ bool c64_rest_stream_stop_with_outcome(c64_rest_client_t *client, bool audio, c6
         *status = g_rest.stop_status;
     }
     return g_rest.stop_ok;
+}
+
+bool c64_rest_stream_list(c64_rest_client_t *client, c64_rest_stream_t *streams, size_t max_streams, size_t *count,
+                          c64_rest_outcome_t *outcome, long *status)
+{
+    (void)client;
+    (void)streams;
+    (void)max_streams;
+    (void)outcome;
+    (void)status;
+    *count = 0;
+    return g_stream_list_ok;
+}
+
+void c64_link_control_host(struct c64_source *context, char *host, size_t host_size)
+{
+    snprintf(host, host_size, "%s", context->link_host[0] ? context->link_host : context->ip_address);
 }
 
 bool c64_send_control_command_to(const char *host, uint32_t control_port, bool enable, uint8_t stream_id,
@@ -278,6 +300,54 @@ TEST(not_supported_404_demotes_permanently_and_falls_back)
     assert(g_legacy.last_enable); // enable was true
     assert(g_legacy.last_stream_id == 0);
     assert(ctx.stream_rest_demoted_until_ns == UINT64_MAX); // 404 = permanent demotion
+}
+
+// Firmware that lists its streams answers 404 when it cannot find this computer
+// on its wired port. REST stays in use, and the caller learns of the refusal.
+TEST(unknown_destination_404_is_a_refusal_not_a_missing_request)
+{
+    static const int transports[] = {C64_STREAM_TRANSPORT_AUTO, C64_STREAM_TRANSPORT_REST};
+    for (size_t i = 0; i < sizeof(transports) / sizeof(transports[0]); i++) {
+        reset_stubs();
+        g_stream_list_ok = true;
+        struct c64_source ctx = {0};
+        ctx.stream_control_transport = transports[i];
+        ctx.rest_client = kDummyClient;
+        ctx.has_stream_list = true;
+        g_rest.start_outcome = C64_REST_NOT_SUPPORTED;
+        g_rest.start_status = 404;
+
+        assert(!c64_stream_control_to(&ctx, "1.2.3.4", 64, true, 0, "dest"));
+        assert(ctx.ethernet_refused);
+        assert(g_legacy.calls == 0);
+        assert(ctx.stream_rest_demoted_until_ns == 0);
+
+        g_rest.start_ok = true;
+        assert(c64_stream_control_to(&ctx, "1.2.3.4", 64, true, 0, "dest"));
+        assert(!ctx.ethernet_refused);
+    }
+}
+
+TEST(only_a_server_error_or_an_unknown_destination_is_a_refusal)
+{
+    static const struct {
+        c64_rest_outcome_t outcome;
+        long status;
+        bool refused;
+    } cases[] = {
+        {C64_REST_SERVER_ERROR, 503, true},   {C64_REST_SERVER_ERROR, 500, true}, {C64_REST_NOT_SUPPORTED, 404, false},
+        {C64_REST_NOT_SUPPORTED, 501, false}, {C64_REST_FORBIDDEN, 403, false},   {C64_REST_BAD_REQUEST, 400, false},
+        {C64_REST_UNREACHABLE, 0, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        reset_stubs();
+        struct c64_source ctx = {0};
+        ctx.rest_client = kDummyClient;
+        g_rest.start_outcome = cases[i].outcome;
+        g_rest.start_status = cases[i].status;
+        (void)c64_stream_control_to(&ctx, "1.2.3.4", 64, true, 0, "dest");
+        assert(ctx.ethernet_refused == cases[i].refused);
+    }
 }
 
 TEST(not_supported_501_demotes_with_expiry_and_falls_back)
@@ -627,6 +697,8 @@ int main(void)
     RUN_TEST(device_palette_rejection_retries_without_palette);
     RUN_TEST(rest_stall_keeps_device_palette_supported);
     RUN_TEST(not_supported_404_demotes_permanently_and_falls_back);
+    RUN_TEST(unknown_destination_404_is_a_refusal_not_a_missing_request);
+    RUN_TEST(only_a_server_error_or_an_unknown_destination_is_a_refusal);
     RUN_TEST(not_supported_501_demotes_with_expiry_and_falls_back);
     RUN_TEST(forbidden_403_never_falls_back);
     RUN_TEST(unreachable_tries_legacy_without_demotion);

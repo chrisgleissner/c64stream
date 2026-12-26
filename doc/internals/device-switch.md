@@ -142,7 +142,8 @@ timeouts (when it is switched off or unreachable) delay the new picture.
 1. `c64_take_pending_device_transition` moves the previous device into the worker's
    `pending_stops` queue, clears the REST demotion state and retargets the source's REST client
    at the new device. A switch back to a device that is still queued removes it from the queue,
-   so its stop can never follow the new start.
+   so its stop can never follow the new start. The same applies when the new host is
+   [another address of the same device](wifi-streams.md#the-previous-device-at-another-address).
 2. `c64_start_streaming` runs with `start_is_device_switch` set:
    - a fast reachability check (`c64_test_connectivity_any`: REST port and control port connected
      concurrently, 250 ms) fails an unreachable target at once. The receivers are stopped and the
@@ -186,10 +187,12 @@ retried. Attempts back off from 1 s to 5 s and are woken at once by a new reques
 ### Sender verification
 
 An Ultimate answers REST and the control port on every interface, but the interface its A/V
-leaves from is not always the one it was addressed on (the C64 Ultimate streams from its wired
-port; an Ultimate 64 Elite was seen streaming from Wi-Fi under packet loss). When a started
+leaves from is not always the one it was addressed on (the wired stream leaves from the wired port;
+an Ultimate 64 Elite was seen streaming from Wi-Fi under packet loss). For a stream over Wi-Fi,
+`GET /v1/streams` names the sender, see [`wifi-streams.md`](wifi-streams.md). When a started
 stream produces no video while the ingest filter keeps rejecting one sender, the retry worker
-asks both addresses for their `/v1/info` `unique_id` (`c64_try_adopt_rejected_sender`). Only the
+compares the `unique_id` at both addresses (`c64_try_adopt_rejected_sender`), without sending the
+password to the sender, see [`wifi-streams.md`](wifi-streams.md#the-other-address-of-the-device). Only the
 same physical device is accepted (`learned_peer_ip`) and its address is stored as the profile's
 `peer_host`; any other sender stays dropped.
 

@@ -33,7 +33,7 @@ struct packet_ring_buffer {
     size_t active_slots;           // computed from delay
     volatile long head;            // Lock-free using atomic operations
     volatile long tail;            // Lock-free using atomic operations
-    size_t packet_size;            // Either C64_VIDEO_PACKET_SIZE or C64_AUDIO_PACKET_SIZE
+    size_t packet_size;            // Either C64_VIDEO_PACKET_SIZE or C64_AUDIO_SLOT_SIZE
     uint16_t next_expected_seq;    // Expected next sequence number
     volatile bool seq_initialized; // Whether we have initialized sequence tracking (atomic)
     volatile long delay_us;        // Delay in microseconds; updated by the UI thread
@@ -54,10 +54,10 @@ struct c64_network_buffer {
     struct packet_slot audio_slots[C64_MAX_AUDIO_PACKETS];
     // Packet payload storage (kept separate so insertion sorting only moves small metadata structs).
     uint8_t video_packet_data[C64_MAX_VIDEO_PACKETS][C64_VIDEO_PACKET_SIZE];
-    uint8_t audio_packet_data[C64_MAX_AUDIO_PACKETS][C64_AUDIO_PACKET_SIZE];
+    uint8_t audio_packet_data[C64_MAX_AUDIO_PACKETS][C64_AUDIO_SLOT_SIZE];
     // Backing payload for each ring's pop_scratch (see packet_ring_buffer).
     uint8_t video_pop_scratch_data[C64_VIDEO_PACKET_SIZE];
-    uint8_t audio_pop_scratch_data[C64_AUDIO_PACKET_SIZE];
+    uint8_t audio_pop_scratch_data[C64_AUDIO_SLOT_SIZE];
 };
 
 // ----------------------------------
@@ -126,12 +126,12 @@ static void debug_verify_buffer_ordering(struct packet_ring_buffer *rb, const ch
 // Generic ring buffer operations using macros to work with both buffer types
 
 // Generic packet ring buffer push with sequence-based ordering
-static void rb_push(struct packet_ring_buffer *rb, const uint8_t *data, size_t len, uint64_t ts)
+static bool rb_push(struct packet_ring_buffer *rb, const uint8_t *data, size_t len, uint64_t ts)
 {
     // Validate packet size based on type
     size_t min_header_size = (rb->type == BUFFER_TYPE_VIDEO) ? 6 : 2; // Video needs seq+frame+line, audio needs seq
     if (!rb || !data || len < min_header_size) {
-        return;
+        return false;
     }
 
     /*
@@ -190,7 +190,7 @@ static void rb_push(struct packet_ring_buffer *rb, const uint8_t *data, size_t l
             last_full_log_time = now;
         }
         pthread_mutex_unlock(&rb->mutex);
-        return;
+        return false;
     } else if (utilization_percent >= 90) {
         // Warn when approaching capacity (but don't spam logs)
         static uint64_t last_warn_log_time = 0;
@@ -333,6 +333,7 @@ static void rb_push(struct packet_ring_buffer *rb, const uint8_t *data, size_t l
     // Verify buffer ordering in debug builds
     debug_verify_buffer_ordering(rb, type_name);
     pthread_mutex_unlock(&rb->mutex);
+    return true;
 }
 
 // Pop the oldest packet (FIFO order) - essential for proper frame assembly (LOCK-FREE)
@@ -442,7 +443,7 @@ struct c64_network_buffer *c64_network_buffer_create(void)
     }
     for (size_t i = 0; i < C64_MAX_AUDIO_PACKETS; i++) {
         buf->audio_slots[i].data = buf->audio_packet_data[i];
-        buf->audio_slots[i].size = C64_AUDIO_PACKET_SIZE;
+        buf->audio_slots[i].size = C64_AUDIO_SLOT_SIZE;
         buf->audio_slots[i].valid = false;
     }
 
@@ -461,10 +462,10 @@ struct c64_network_buffer *c64_network_buffer_create(void)
     // Initialize audio buffer (use smaller allocation for audio)
     buf->audio.slots = buf->audio_slots;
     buf->audio.pop_scratch.data = buf->audio_pop_scratch_data;
-    buf->audio.pop_scratch.size = C64_AUDIO_PACKET_SIZE;
+    buf->audio.pop_scratch.size = C64_AUDIO_SLOT_SIZE;
     buf->audio.pop_scratch.valid = false;
     buf->audio.max_capacity = C64_MAX_AUDIO_PACKETS;
-    buf->audio.packet_size = C64_AUDIO_PACKET_SIZE;
+    buf->audio.packet_size = C64_AUDIO_SLOT_SIZE;
     os_atomic_set_long(&buf->audio.delay_us, 0); // Initialize with no delay by default
     buf->audio.type = BUFFER_TYPE_AUDIO;
     pthread_mutex_init(&buf->audio.mutex, NULL);
@@ -766,16 +767,16 @@ void c64_network_buffer_push_video(struct c64_network_buffer *buf, const uint8_t
     rb_push(&buf->video, data, len, timestamp_us);
 }
 
-void c64_network_buffer_push_audio(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
+bool c64_network_buffer_push_audio(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
                                    uint64_t timestamp_ns)
 {
     if (!buf || !data) {
-        return;
+        return false;
     }
 
     // Convert nanoseconds to microseconds for internal storage
     uint64_t timestamp_us = timestamp_ns / 1000;
-    rb_push(&buf->audio, data, len, timestamp_us);
+    return rb_push(&buf->audio, data, len, timestamp_us);
 }
 
 // Check if oldest packet in buffer has been delayed long enough

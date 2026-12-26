@@ -387,6 +387,109 @@ foreach(palette_test c64_device_palette c64_palette_follow)
   add_test(NAME ${palette_test} COMMAND test_${palette_test})
 endforeach()
 
+# Wi-Fi streams: decoders against the vectors that the firmware and its clients share.
+add_executable(test_c64_wifi_video test_c64_wifi_video.c ${CMAKE_SOURCE_DIR}/src/network/c64-wifi-video.c)
+add_executable(
+  test_c64_wifi_audio
+  test_c64_wifi_audio.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-wifi-audio.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-audio-timeline.c
+)
+foreach(wifi_test c64_wifi_video c64_wifi_audio)
+  target_include_directories(
+    test_${wifi_test}
+    PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/network ${CMAKE_SOURCE_DIR}/src/audio
+  )
+  target_compile_definitions(
+    test_${wifi_test}
+    PRIVATE C64_WIFI_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/wifi_stream_vectors.txt"
+  )
+  if(UNIX)
+    target_link_libraries(test_${wifi_test} PRIVATE m)
+  endif()
+  add_test(NAME ${wifi_test} COMMAND test_${wifi_test})
+endforeach()
+
+add_executable(test_c64_stream_link test_c64_stream_link.c ${CMAKE_SOURCE_DIR}/src/network/c64-stream-link.c)
+target_include_directories(test_c64_stream_link PRIVATE ${CMAKE_SOURCE_DIR}/src/network)
+add_test(NAME c64_stream_link COMMAND test_c64_stream_link)
+
+add_executable(
+  test_c64_wifi_start
+  test_c64_wifi_start.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-audio-timeline.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-wifi-audio.c
+)
+target_include_directories(
+  test_c64_wifi_start
+  PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/network ${CMAKE_SOURCE_DIR}/src/audio
+)
+if(UNIX)
+  target_link_libraries(test_c64_wifi_start PRIVATE m)
+endif()
+add_test(NAME c64_wifi_start COMMAND test_c64_wifi_start)
+
+# Retry worker, link control and the real REST client against an in-process fake device
+# (fake_wifi_device.h).
+add_executable(
+  test_c64_link_control
+  test_c64_link_control.c
+  ${CMAKE_SOURCE_DIR}/src/device/c64-device.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-link-control.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-retry.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-rest-client.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-stream-control.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-stream-link.c
+  ${CMAKE_SOURCE_DIR}/src/util/c64-file.c
+)
+# The profiles of the user are not part of the test.
+set_source_files_properties(
+  ${CMAKE_SOURCE_DIR}/src/network/c64-link-control.c
+  PROPERTIES COMPILE_DEFINITIONS c64_device_registry_find_by_host=test_profile_by_host
+)
+# The test advances the clock itself to simulate minutes.
+target_compile_definitions(test_c64_link_control PRIVATE os_gettime_ns=test_gettime_ns os_sleep_ms=test_sleep_ms)
+target_include_directories(
+  test_c64_link_control
+  PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/network
+    ${CMAKE_SOURCE_DIR}/src/util
+    ${CMAKE_SOURCE_DIR}/src/video
+    ${CMAKE_SOURCE_DIR}/src/audio
+    ${CMAKE_SOURCE_DIR}/src/record
+)
+if(UNIX)
+  target_link_libraries(test_c64_link_control PRIVATE OBS::libobs CURL::libcurl m pthread)
+else()
+  target_link_libraries(test_c64_link_control PRIVATE OBS::libobs CURL::libcurl ws2_32 iphlpapi)
+endif()
+add_test(NAME c64_link_control COMMAND test_c64_link_control)
+
+add_executable(
+  test_c64_link_properties
+  test_c64_link_properties.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-stream-link.c
+  ${CMAKE_SOURCE_DIR}/src/ui/c64-link-properties.c
+)
+target_include_directories(
+  test_c64_link_properties
+  PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/network
+    ${CMAKE_SOURCE_DIR}/src/ui
+    ${CMAKE_SOURCE_DIR}/src/util
+    ${CMAKE_SOURCE_DIR}/src/video
+    ${CMAKE_SOURCE_DIR}/src/audio
+    ${CMAKE_SOURCE_DIR}/src/record
+)
+target_compile_definitions(
+  test_c64_link_properties
+  PRIVATE C64_PROPERTIES_INI="${CMAKE_SOURCE_DIR}/data/properties.ini"
+)
+target_link_libraries(test_c64_link_properties PRIVATE OBS::libobs)
+add_test(NAME c64_link_properties COMMAND test_c64_link_properties)
+
 # Discovery and device switch tests also run in the macOS and Windows CI
 # builds (see .github/scripts). On Windows the test executables need the OBS
 # and libcurl DLLs, which live next to the imported libraries.
@@ -400,6 +503,12 @@ set(
   c64_ingest_filter
   c64_palette_follow
   c64_stream_control
+  c64_wifi_audio
+  c64_wifi_start
+  c64_stream_link
+  c64_link_control
+  c64_link_properties
+  c64_wifi_video
 )
 if(WIN32)
   foreach(test_name IN LISTS C64_PLATFORM_CI_TESTS)

@@ -6,10 +6,12 @@
 
 #include <curl/curl.h>
 #include <ctype.h>
+#include <inttypes.h>
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <poll.h>
 #endif
 #include <pthread.h>
 #include <stdio.h>
@@ -69,6 +71,12 @@ typedef struct {
     size_t phase_end;
     bool retry_unmatched_only;
     bool startup_retry;
+    // Search for one device (c64_device_find_address): only its unique_id is
+    // looked for, and nothing is registered or selected.
+    const char *wanted_id;
+    const char *known_address; // the address that is already known
+    const volatile bool *cancel;
+    char found_address[C64_DEVICE_HOST_MAX];
     // Sized from the host count when the job is started; see
     // c64_device_scan_worker_count().
     size_t worker_count;
@@ -374,7 +382,67 @@ static bool extract_json_string(const char *json, const char *key, char *out, si
     return true;
 }
 
-bool c64_device_fetch_unique_id(const char *host, uint16_t port, const char *password, long timeout_ms, char *out,
+// Reads product and unique_id of an answer to /v1/info or the ident service.
+static bool read_unique_id(const char *json, char *out, size_t out_size)
+{
+    char product[64] = {0};
+    return extract_json_string(json, "product", product, sizeof(product)) && c64_device_scan_product_matches(product) &&
+           extract_json_string(json, "unique_id", out, out_size) && out[0];
+}
+
+// The ident service answers "json<text>" with the data of the device and the
+// same text. A device with two connections may answer from its other address,
+// so the text tells whether the answer belongs to this question.
+static bool ident_unique_id(const char *host, uint16_t port, char *out, size_t out_size)
+{
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    if (inet_pton(AF_INET, host, &address.sin_addr) != 1) {
+        return false;
+    }
+    socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock == INVALID_SOCKET_VALUE) {
+        return false;
+    }
+    char question[32];
+    const uint64_t begin = os_gettime_ns();
+    snprintf(question, sizeof(question), "jsonobs-%016" PRIx64, begin);
+    bool found = false;
+    if (sendto(sock, question, (int)strlen(question), 0, (struct sockaddr *)&address, sizeof(address)) > 0) {
+        for (;;) {
+            const int64_t left_ms = C64_IDENT_TIMEOUT_MS - (int64_t)((os_gettime_ns() - begin) / 1000000ULL);
+            if (left_ms <= 0) {
+                break;
+            }
+#ifdef _WIN32
+            WSAPOLLFD readable = {.fd = sock, .events = POLLRDNORM};
+            const int ready = WSAPoll(&readable, 1, (int)left_ms);
+#else
+            struct pollfd readable = {.fd = sock, .events = POLLIN};
+            const int ready = poll(&readable, 1, (int)left_ms);
+#endif
+            if (ready <= 0) {
+                break;
+            }
+            char answer[1024];
+            const int length = (int)recv(sock, answer, sizeof(answer) - 1, 0);
+            if (length <= 0) {
+                break;
+            }
+            answer[length] = '\0';
+            char text[32];
+            if (extract_json_string(answer, "your_string", text, sizeof(text)) && !strcmp(text, question + 4)) {
+                found = read_unique_id(answer, out, out_size);
+                break;
+            }
+        }
+    }
+    close(sock);
+    return found;
+}
+
+bool c64_device_fetch_unique_id(const char *host, uint16_t port, uint16_t ident_port, long timeout_ms, char *out,
                                 size_t out_size)
 {
     if (!host || !host[0] || !out || !out_size) {
@@ -388,32 +456,23 @@ bool c64_device_fetch_unique_id(const char *host, uint16_t port, const char *pas
     response_t body = {0};
     char url[C64_DEVICE_HOST_MAX + 32];
     snprintf(url, sizeof(url), "http://%s:%u/v1/info", host, port ? port : C64_SCAN_DEFAULT_PORT);
-    struct curl_slist *headers = NULL;
-    if (password && password[0]) {
-        char header[300];
-        snprintf(header, sizeof(header), "X-Password: %s", password);
-        headers = curl_slist_append(headers, header);
-    }
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, scan_write);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
-    if (headers) {
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    }
     const CURLcode code = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    double connected_s = 0.0;
+    curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME, &connected_s);
     curl_easy_cleanup(curl);
-    curl_slist_free_all(headers);
-    char product[64] = {0};
-    if (code != CURLE_OK || status != 200 || !extract_json_string(body.data, "product", product, sizeof(product)) ||
-        !c64_device_scan_product_matches(product)) {
-        return false;
+    // The ident service also answers when the web service is switched off.
+    if ((code != CURLE_OK && connected_s <= 0.0) || (code == CURLE_OK && (status == 401 || status == 403))) {
+        return ident_unique_id(host, ident_port, out, out_size);
     }
-    return extract_json_string(body.data, "unique_id", out, out_size) && out[0];
+    return code == CURLE_OK && status == 200 && read_unique_id(body.data, out, out_size);
 }
 
 typedef enum {
@@ -501,8 +560,29 @@ static scan_probe_result_t scan_probe_host(const char *host, uint16_t port, uint
     return SCAN_PROBE_MATCH;
 }
 
+static void scan_match_wanted(scan_job_t *job, const char *host)
+{
+    char unique_id[64];
+    char id[C64_DEVICE_ID_MAX];
+    if (!strcmp(host, job->known_address) ||
+        !c64_device_fetch_unique_id(host, job->port, job->control_port, C64_SCAN_TIMEOUT_MS, unique_id,
+                                    sizeof(unique_id)) ||
+        !c64_device_id_from_host(id, sizeof(id), unique_id, NULL) || strcmp(id, job->wanted_id) != 0) {
+        return;
+    }
+    pthread_mutex_lock(&job->mutex);
+    if (!job->found_address[0]) {
+        snprintf(job->found_address, sizeof(job->found_address), "%s", host);
+    }
+    pthread_mutex_unlock(&job->mutex);
+}
+
 static void scan_one_host(scan_job_t *job, const char *host, size_t host_index)
 {
+    if (job->wanted_id) {
+        scan_match_wanted(job, host);
+        return;
+    }
     // An address already on file for some device is retried before being given
     // up on. Under the 48-worker fan-out a slower interface (Wi-Fi on a
     // multi-homed unit) intermittently times out /v1/info or the control-port
@@ -564,6 +644,7 @@ static void *scan_worker(void *opaque)
         pthread_mutex_lock(&job->mutex);
         const size_t index = job->next < job->phase_end ? job->next++ : job->phase_end;
         bool already_matched = false;
+        const bool found = job->found_address[0] != '\0';
         if (job->retry_unmatched_only && index < job->phase_end) {
             for (size_t i = 0; i < job->result_count; i++) {
                 if (job->results[i].host_index == index) {
@@ -573,7 +654,7 @@ static void *scan_worker(void *opaque)
             }
         }
         pthread_mutex_unlock(&job->mutex);
-        if (index >= job->phase_end) {
+        if (index >= job->phase_end || found || (job->cancel && os_atomic_load_bool(job->cancel))) {
             return NULL;
         }
         if (os_gettime_ns() >= job->deadline_ns) {
@@ -581,6 +662,9 @@ static void *scan_worker(void *opaque)
             job->deadline_reached = true;
             pthread_mutex_unlock(&job->mutex);
             return NULL;
+        }
+        if (job->source && obs_source_removed(job->source)) {
+            return NULL; // the scan holds the source, whose streams go on until it is released
         }
         if (already_matched) {
             continue;
@@ -1211,4 +1295,34 @@ bool c64_device_scan_sync(struct c64_source *context, uint16_t port)
      * so blocking here (bounded by the deadline above) is safe. */
     scan_main(job);
     return true;
+}
+
+bool c64_device_find_address(const char *device_id, const char *known_address, uint16_t control_port,
+                             const volatile bool *cancel, char *out, size_t out_size)
+{
+    scan_job_t *job = calloc(1, sizeof(*job));
+    if (!job) {
+        return false;
+    }
+    job->port = C64_SCAN_DEFAULT_PORT;
+    job->control_port = control_port;
+    job->wanted_id = device_id;
+    job->known_address = known_address;
+    job->cancel = cancel;
+    snprintf(job->selected_host, sizeof(job->selected_host), "%s", known_address);
+    struct in_addr address;
+    job->include_loopback_subnet = inet_pton(AF_INET, known_address, &address) == 1 &&
+                                   ((ntohl(address.s_addr) >> 24) == 127);
+    scan_add_local_subnets(job);
+    // A silent address costs the timeout of the ident service as well.
+    job->worker_count = c64_device_scan_worker_count(job->count + job->count / 2, C64_SCAN_OVERALL_TIMEOUT_NS);
+    pthread_mutex_init(&job->mutex, NULL);
+    job->deadline_ns = os_gettime_ns() + C64_SCAN_OVERALL_TIMEOUT_NS;
+    job->phase_end = job->count;
+    scan_run_phase(job);
+    pthread_mutex_destroy(&job->mutex);
+    const bool found = job->found_address[0] != '\0';
+    snprintf(out, out_size, "%s", job->found_address);
+    free(job);
+    return found;
 }

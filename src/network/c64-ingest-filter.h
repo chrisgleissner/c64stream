@@ -15,6 +15,7 @@ See <https://www.gnu.org/licenses/> for details.
 // inline ownership check below can be shared by both the video and audio
 // receiver paths without each one re-implementing it (DRY).
 #include "c64-types.h"
+#include "c64-protocol.h"
 
 // Expands a network-byte-order IPv4 address into four %u arguments.
 #define C64_IPV4_ARGS(ip)                                                                                              \
@@ -44,7 +45,8 @@ static inline bool c64_packet_from_expected_peer(const struct c64_source *contex
     }
     return from->sin_addr.s_addr == context->expected_peer_ip ||
            (context->expected_peer_alt_ip_set && from->sin_addr.s_addr == context->expected_peer_alt_ip) ||
-           (context->learned_peer_ip_set && from->sin_addr.s_addr == context->learned_peer_ip);
+           (context->learned_peer_ip_set && from->sin_addr.s_addr == context->learned_peer_ip) ||
+           (context->wifi_sender_ip && from->sin_addr.s_addr == context->wifi_sender_ip);
 }
 
 /**
@@ -114,6 +116,44 @@ static inline bool c64_handover_should_drop(struct c64_source *context, bool fro
         *flush = true;
     }
     return false;
+}
+
+/**
+ * Whether a packet belongs to the link in use. The device can send over
+ * Ethernet and Wi-Fi at once, and only one of the two streams may reach the
+ * pipeline. Packets of the previous device during a switch handover pass.
+ */
+static inline bool c64_packet_on_active_link(const struct c64_source *context, bool wifi, bool from_handover)
+{
+    const long active = os_atomic_load_long(&context->active_link);
+    return from_handover || active == C64_LINK_NONE || wifi == (active == C64_LINK_WIFI);
+}
+
+/** Whether the source plays the Wi-Fi stream. A receive-only source has no link
+ * in use and knows it by the sender of the picture. */
+static inline bool c64_source_on_wifi(const struct c64_source *context)
+{
+    const long active = os_atomic_load_long(&context->active_link);
+    return active == C64_LINK_WIFI || (active == C64_LINK_NONE && context->wifi_sender_ip != 0);
+}
+
+/* Lost sound is known, and filled, only when the next block arrives, and a pause
+ * of the network delays both streams. So OBS gets picture and sound of the Wi-Fi
+ * stream with times this far ahead, beside the time they spend in the network
+ * buffer. Without it the mixer has already played silence in place of a filled
+ * block. */
+#define C64_WIFI_RESERVE_NS 70000000ULL
+
+/** The start of the shared timeline for c64-wifi-start.h, with that reserve. */
+static inline uint64_t c64_wifi_origin_ns(const struct c64_source *context)
+{
+    return context->stream_start_ns - C64_WIFI_RESERVE_NS - context->buffer_delay_ms * 1000000ULL;
+}
+
+/** Whether a packet is one of the wired picture. Another encoding cannot be shown. */
+static inline bool c64_video_packet_is_wired(const uint8_t *packet, size_t size)
+{
+    return size == C64_VIDEO_PACKET_SIZE && packet[10] == 0 && packet[11] == 0;
 }
 
 #endif // C64_INGEST_FILTER_H

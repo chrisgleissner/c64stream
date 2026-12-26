@@ -190,6 +190,19 @@ TEST(handover_cutover_drops_queued_previous_device_packets)
     assert(!c64_handover_should_drop(&ctx, true, &flush) && !flush);
 }
 
+TEST(wired_picture_needs_its_length_and_encoding)
+{
+    uint8_t packet[C64_VIDEO_PACKET_SIZE + 1] = {0};
+    assert(c64_video_packet_is_wired(packet, C64_VIDEO_PACKET_SIZE));
+    assert(!c64_video_packet_is_wired(packet, C64_VIDEO_PACKET_SIZE - 1));
+    assert(!c64_video_packet_is_wired(packet, C64_VIDEO_PACKET_SIZE + 1));
+    for (int at = 10; at <= 11; at++) {
+        packet[at] = 3;
+        assert(!c64_video_packet_is_wired(packet, C64_VIDEO_PACKET_SIZE));
+        packet[at] = 0;
+    }
+}
+
 int main(void)
 {
     RUN_TEST(accepts_all_when_expected_peer_unknown);
@@ -200,5 +213,6 @@ int main(void)
     RUN_TEST(handover_kept_while_expected_peer_unknown);
     RUN_TEST(learned_peer_admitted_and_closes_handover);
     RUN_TEST(handover_cutover_drops_queued_previous_device_packets);
+    RUN_TEST(wired_picture_needs_its_length_and_encoding);
     return 0;
 }

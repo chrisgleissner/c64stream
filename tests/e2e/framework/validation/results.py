@@ -199,9 +199,16 @@ class ResultValidator:
             expected_video = manifest_video
             expected_audio = manifest_audio
 
+        link = (self.network_simulation or {}).get('link') or {}
+        if link and manifest_audio is not None:
+            # The plugin logs what it hands on: the packets of a wired stream.
+            # A block of sound makes two, a lost one too, because it is filled.
+            expected_audio = 2 * self._count_wifi_blocks('audio_manifest.csv')
+            expected_video = packets_per_frame * self._count_wifi_pictures('video_manifest.csv')
+
         expected_total = expected_video + expected_audio
 
-        if self.packet_source == 'mock':
+        if self.packet_source == 'mock' and not link.get('changes'):
             # Strict check
             logger.info(f"UDP Packet Check: Received {video} video packets (Expected ~{expected_video})")
 
@@ -244,6 +251,20 @@ class ResultValidator:
                  results['udp_reception'] = {'status': 'fail', 'details': "No packets"}
             else:
                  results['udp_reception'] = {'status': 'pass', 'details': f"Received {received}"}
+
+    def _count_wifi_blocks(self, name: str) -> int:
+        """Number of sound blocks up to the last one in the manifest of a Wi-Fi stream."""
+        with open(self.env.output_dir / name) as f:
+            return 1 + max(int(row['filename'].split('_')[1]) for row in csv.DictReader(f))
+
+    def _count_wifi_pictures(self, name: str) -> int:
+        """Number of pictures of a Wi-Fi stream whose packets are all in the manifest."""
+        with open(self.env.output_dir / name) as f:
+            sent = {row['filename'] for row in csv.DictReader(f)}
+        packets: Dict[str, List[str]] = {}
+        for path in (self.env.packet_dir / 'wifi' / self.format).glob('video_*.bin'):
+            packets.setdefault(path.name.split('_')[1], []).append(path.name)
+        return sum(sent.issuperset(names) for names in packets.values())
 
     def _count_manifest_rows(self, name: str) -> Optional[int]:
         """Count data rows in a replay manifest (None if the manifest is missing)."""

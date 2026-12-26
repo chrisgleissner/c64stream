@@ -1,0 +1,33 @@
+# Automatic connection with a device whose cable is not plugged in: the wired
+# start is refused and the stream runs over Wi-Fi. The assertions are those of
+# the wired scenario ntsc_default_record, so picture, sound, A/V sync and
+# recordings have to be the same on both links.
+name: NTSC over Wi-Fi with recording
+format: NTSC
+preset: Default
+mock_rest_enabled: true
+network_simulation:
+  link:
+    ethernet: false
+overrides:
+  c64_host: 127.0.0.2 # the Wi-Fi address; the wired one is silent without the cable
+  stream_control_transport: 0 # Auto
+  record_video: true
+  record_audio: true
+  record_obs: true
+  record_network: true
+  record_frames: true
+assertions:
+  - video_quality
+  - audio
+  - frame_progression
+  - record_audio
+  - record_video
+  - record_frames
+  - record_network
+  - record_obs
+  - link_log
+thresholds:
+  link_log:
+    expected: "Wi-Fi"
+    lossless: true

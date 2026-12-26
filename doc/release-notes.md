@@ -1,5 +1,24 @@
 # Release Notes
 
+## Unreleased
+
+- Streams over Wi-Fi: a device without an Ethernet connection streams picture and sound over Wi-Fi when its
+  firmware supports it. **Connection** (Automatic, Ethernet, Wi-Fi) chooses the connection. Automatic, the default, uses
+  Ethernet when the device can be reached over it, goes to Wi-Fi when the cable is pulled, and goes back when it is
+  plugged in again. When the device stops answering, the plugin searches the local network for its Wi-Fi address.
+- **Connection in use** shows the connection of the running stream, or why there is none.
+- Options for Wi-Fi: sound channels, sample rate, frame interval and palette.
+- Streams over Wi-Fi use the UDP ports 10 above the configured ones, for example 11010 and 11011. A firewall rule for fixed
+  ports needs both pairs.
+- A stream that another program receives is not interrupted, over Ethernet or Wi-Fi, when the firmware can list its streams.
+  **Take Over Stream** replaces the other receiver.
+- Sound is played only when its sender and format are known and the packet is complete. Everything else is silent.
+- Lost sound over Wi-Fi is filled with similar sound, so sound and picture stay together. Wi-Fi adds 80 ms of delay for this.
+- The sixth and later sources of a scene get other default ports than before.
+- The password of a device is no longer sent to other hosts that send video to OBS. A device with a password is
+  recognised at its other address through its **Ultimate Ident Service**.
+- The answers of the device to REST commands are no longer written to the standard output of OBS.
+
 ## 1.2.1
 
 - A device whose firmware does not yet send palette information in the stream (it rejects the

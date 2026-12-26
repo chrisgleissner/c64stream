@@ -20,6 +20,7 @@ from .obs.process import OBSProcessManager
 from .obs.websocket import OBSWebsocketClient, WEBSOCKET_AVAILABLE
 from .c64u_mock.server import MockC64UServer
 from .c64u_mock.replayer import PacketReplayer
+from .c64u_mock.link_streams import LinkStreams, WIFI_HOST
 from .device_registry import seed_devices, remove_devices
 from .monitoring.resources import ResourceManager
 from .validation.recording import RecordingValidator
@@ -114,6 +115,7 @@ class E2EOrchestrator:
         if self.mock_server:
             self.mock_server.reject_runtime_palette = bool(self.network_simulation.get('reject_runtime_palette'))
         self.replayer = PacketReplayer(self.env, video_format, self.network_simulation) if packet_source == 'mock' else None
+        self.link_streams: Optional[LinkStreams] = None
         self.resource_monitor = ResourceManager(self.env, pid=0, interval_ms=monitor_resource_interval_ms) # PID set later
         self.recording_validator = RecordingValidator(self.env)
 
@@ -192,6 +194,11 @@ class E2EOrchestrator:
 
             # 4. Start Mock Server (if applicable)
             if self.mock_server:
+                link = self.network_simulation.get('link')
+                if link:
+                    self.mock_server.enable_links(bool(link.get('ethernet', True)), WIFI_HOST)
+                    self.link_streams = LinkStreams(self.env, self.mock_server, self.format, self.frames,
+                                                    self.network_simulation)
                 self.mock_server.start()
                 self._configure_mock_device_palette()
                 self._start_mock_topology_streams()
@@ -231,6 +238,8 @@ class E2EOrchestrator:
                     # Topology mocks replay themselves only when an address
                     # that supports UDP streaming has received both commands.
                     replay_success = self.mock_server.wait_for_trigger(timeout=30)
+                elif self.link_streams:
+                    replay_success = self.mock_server.wait_for_trigger(timeout=30) and self.link_streams.run()
                 elif self.mock_server.wait_for_trigger(timeout=30) or (self.env.is_ci and self.obs_logs.wait_for_initialization(10)):
                     # Get ports from mock server or fallback to defaults
                     vid_dest = self.mock_server.video_dest or ("127.0.0.1", 21000)

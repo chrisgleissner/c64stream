@@ -10,6 +10,7 @@ See <https://www.gnu.org/licenses/> for details.
 
 #define NETWORK_LOG_PREFIX "📡 NETWORK:"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <pthread.h>
@@ -20,6 +21,7 @@ extern "C" {
 
 #define C64_VIDEO_PACKET_SIZE 780
 #define C64_AUDIO_PACKET_SIZE 770
+#define C64_AUDIO_SLOT_SIZE (C64_AUDIO_PACKET_SIZE + 8) // with the seal (c64-audio-guard.h)
 
 // Precise packet rates based on C64 Ultimate specification and code analysis:
 // PAL: 68 packets per 19.95ms frame = 3408 packets/sec
@@ -59,7 +61,8 @@ void c64_network_buffer_set_delay(struct c64_network_buffer *buf, size_t video_d
 // Push packet from network thread (timestamp in nanoseconds, converted internally to microseconds)
 void c64_network_buffer_push_video(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
                                    uint64_t timestamp_ns);
-void c64_network_buffer_push_audio(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
+/* Returns false when the packet was dropped. */
+bool c64_network_buffer_push_audio(struct c64_network_buffer *buf, const uint8_t *data, size_t len,
                                    uint64_t timestamp_ns);
 
 // Pop the latest aligned pair for render thread

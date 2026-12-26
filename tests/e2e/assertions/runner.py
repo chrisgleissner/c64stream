@@ -28,6 +28,7 @@ from .discovered_stream_patterns import DiscoveredStreamPatternsAssertion
 from .palette_device_pairs import PaletteDevicePairsAssertion
 from .device_switch_log import DeviceSwitchLogAssertion
 from .device_switch_speed import DeviceSwitchSpeedAssertion
+from .link_log import LinkLogAssertion
 from .transport_log import LegacyTransportLogAssertion, RestTransportLogAssertion
 from .config import PresetConfig
 from .effect_change import EffectChangeAssertion
@@ -228,6 +229,7 @@ def create_assertions_from_list(
         "scanlines": ScanlineAssertion,
         "sharp_pixels": SharpPixelsAssertion,
         "frame_progression": FrameProgressionAssertion,
+        "link_log": LinkLogAssertion,
         "log_hygiene": LogHygieneAssertion,
         "record_audio": RecordAudioAssertion,
         "record_audio_quality": RecordAudioQualityAssertion,

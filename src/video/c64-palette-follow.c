@@ -81,7 +81,8 @@ static void read_target(struct c64_source *context, follow_target_t *target)
     // generation always belong together.
     pthread_mutex_lock(&context->config_mutex);
     target->generation = os_atomic_load_long(&context->palette_device_generation);
-    snprintf(target->host, sizeof(target->host), "%s", context->ip_address);
+    snprintf(target->host, sizeof(target->host), "%s",
+             context->link_host[0] ? context->link_host : context->ip_address);
     snprintf(target->password, sizeof(target->password), "%s", context->c64_password);
     snprintf(target->device_key, sizeof(target->device_key), "%s",
              context->active_device_id[0] ? context->active_device_id : context->ip_address);
