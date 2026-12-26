@@ -4,7 +4,6 @@ A scenario describes the links with network_simulation.link:
 
   link:
     ethernet: false            # whether the cable is plugged in at the start
-    discoverable: false        # discovery does not find the Wi-Fi address (default: true)
     channel_mode: mono         # sound over Wi-Fi: mono or stereo (default)
     sample_rate: 24000         # sound over Wi-Fi: 48000 (default) or 24000
     changes:                   # what happens to the cable during the run

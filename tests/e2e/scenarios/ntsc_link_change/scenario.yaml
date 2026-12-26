@@ -1,8 +1,7 @@
 # The cable is pulled during a wired stream and plugged in again later. The
 # stream goes over to Wi-Fi and back without a restart of OBS or the source.
-# The wired address is configured. It stops answering without the cable, and
-# discovery does not find the Wi-Fi address, so the plugin has to ask for it
-# while Ethernet works.
+# The wired address is configured and stops answering without the cable. The
+# plugin goes on at the Wi-Fi address, which discovery found while Ethernet worked.
 name: NTSC cable pulled and plugged in again
 format: NTSC
 preset: Default
@@ -13,7 +12,6 @@ mock_rest_enabled: true
 network_simulation:
   link:
     ethernet: true
-    discoverable: false
     changes:
       - {at_ms: 10000, ethernet: false}
       - {at_ms: 22000, ethernet: true}

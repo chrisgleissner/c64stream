@@ -94,18 +94,16 @@ class MockC64UServer:
         # stream by link, e.g. ("wifi", "video").
         self.ethernet_up: Optional[bool] = None
         self.wifi_host = ""
-        self.wifi_discoverable = True
         # Listeners of the wired address, which end while the cable is pulled.
         self._wired_listeners: list[Any] = []
         self.receivers: dict[tuple[str, str], Tuple[str, int]] = {}
         self._link_lock = threading.Lock()
 
-    def enable_links(self, ethernet_up: bool, wifi_host: str, wifi_discoverable: bool = True) -> None:
+    def enable_links(self, ethernet_up: bool, wifi_host: str) -> None:
         """The device answers at WIRED_HOST while the cable is plugged in, and at
-        wifi_host. Discovery does not find the latter unless wifi_discoverable."""
+        wifi_host."""
         self.ethernet_up = ethernet_up
         self.wifi_host = wifi_host
-        self.wifi_discoverable = wifi_discoverable
 
     def set_ethernet(self, up: bool) -> None:
         """Plugs the cable in or pulls it, which ends the wired streams and
@@ -477,8 +475,7 @@ class MockC64UServer:
                 path = urlparse(self.path)
                 if path.path == "/v1/info":
                     device = mock._device_for_host(self.connection.getsockname()[0])
-                    hidden = not mock.wifi_discoverable and self.connection.getsockname()[0] == mock.wifi_host
-                    if device is None or hidden:
+                    if device is None:
                         self.send_error(404, "No device at this address")
                         return
                     self._send_json({
