@@ -441,6 +441,30 @@ else()
 endif()
 add_test(NAME c64_link_control COMMAND test_c64_link_control)
 
+add_executable(
+  test_c64_link_properties
+  test_c64_link_properties.c
+  ${CMAKE_SOURCE_DIR}/src/network/c64-stream-link.c
+  ${CMAKE_SOURCE_DIR}/src/ui/c64-link-properties.c
+)
+target_include_directories(
+  test_c64_link_properties
+  PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/network
+    ${CMAKE_SOURCE_DIR}/src/ui
+    ${CMAKE_SOURCE_DIR}/src/util
+    ${CMAKE_SOURCE_DIR}/src/video
+    ${CMAKE_SOURCE_DIR}/src/audio
+    ${CMAKE_SOURCE_DIR}/src/record
+)
+target_compile_definitions(
+  test_c64_link_properties
+  PRIVATE C64_PROPERTIES_INI="${CMAKE_SOURCE_DIR}/data/properties.ini"
+)
+target_link_libraries(test_c64_link_properties PRIVATE OBS::libobs)
+add_test(NAME c64_link_properties COMMAND test_c64_link_properties)
+
 # Discovery and device switch tests also run in the macOS and Windows CI
 # builds (see .github/scripts). On Windows the test executables need the OBS
 # and libcurl DLLs, which live next to the imported libraries.
@@ -457,6 +481,7 @@ set(
   c64_wifi_audio
   c64_stream_link
   c64_link_control
+  c64_link_properties
   c64_wifi_video
 )
 if(WIN32)

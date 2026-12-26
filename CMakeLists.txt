@@ -242,6 +242,7 @@ target_sources(
     src/record/c64-record-frames.c
     src/ui/c64-interact-key.c
     src/ui/c64-properties.c
+    src/ui/c64-link-properties.c
     src/ui/c64-properties-refresh.c
     src/ui/c64-playlist-window.c
     src/ui/c64-keyboard.c
