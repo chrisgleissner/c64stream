@@ -9,7 +9,7 @@ There are two parallel streams:
 - **Video**: fixed-size UDP packets (780 bytes), assembled into frames and output as `obs_source_frame`.
 - **Audio**: fixed-size UDP packets (770 bytes), output as `obs_source_audio`.
 
-Packets of a stream over Wi-Fi have other sizes and are encoded. Stage 2 decodes them right after the FIFO into
+Packets of a stream over Wi-Fi have other sizes and are encoded. The receive threads decode them before the FIFO into
 packets of the two forms above, so everything after that is the same for both connections. See
 [`wifi-streams.md`](wifi-streams.md).
 
@@ -189,11 +189,12 @@ Key properties:
 flowchart LR
   C64U["C64 Ultimate"] -->|UDP video packets| VSOCK["Video UDP socket"];
   C64U -->|UDP audio packets| ASOCK["Audio UDP socket"];
+  VSOCK <-->|Wi-Fi packets only| WIFI["Wi-Fi decoders"];
+  ASOCK <-->|Wi-Fi packets only| WIFI;
   VSOCK -->|os_gettime_ns + FIFO push| VFIFO["Stage-1 FIFO (video)"];
   ASOCK -->|os_gettime_ns + FIFO push| AFIFO["Stage-1 FIFO (audio)"];
   VFIFO -->|drain| ST2["Stage-2: video processor thread"];
   AFIFO -->|drain| ST2;
-  ST2 <-->|Wi-Fi packets only| WIFI["Wi-Fi decoders"];
   ST2 -->|buffer disabled| VPROC["Video packet processing"];
   ST2 -->|buffer disabled| APROC["Audio packet processing"];
   ST2 -->|buffer enabled| NBUF["Unified network buffer<br/>(video+audio ring buffers)"];

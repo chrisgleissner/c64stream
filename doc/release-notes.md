@@ -5,7 +5,7 @@
 - Streams over Wi-Fi: a device without an Ethernet connection streams picture and sound over Wi-Fi when its
   firmware supports it. **Connection** (Automatic, Ethernet, Wi-Fi) chooses the connection. Automatic, the default, uses
   Ethernet when the device can be reached over it, goes to Wi-Fi when the cable is pulled, and goes back when it is
-  plugged in again.
+  plugged in again. For this, the device must have been connected to Wi-Fi while it streamed over Ethernet.
 - **Connection in use** shows the connection of the running stream, or why there is none.
 - Options for Wi-Fi: sound channels, sample rate, frame interval and palette.
 - Lost sound over Wi-Fi is filled with similar sound, so sound and picture stay together.

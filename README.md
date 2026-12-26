@@ -353,7 +353,7 @@ Switching between devices in the **Device** list is near-instant: the new device
 
 #### Ethernet and Wi-Fi
 
-With **Connection** set to **Automatic**, the device streams over Ethernet when this computer can be reached that way, and over Wi-Fi otherwise. When the cable is pulled, the stream goes on over Wi-Fi after about 4 seconds. When Ethernet works again, the stream goes back to it. Nothing needs to be set for this. Choose **Ethernet** or **Wi-Fi** to use only that connection.
+With **Connection** set to **Automatic**, the device streams over Ethernet when this computer can be reached that way, and over Wi-Fi otherwise. When the cable is pulled, the stream goes on over Wi-Fi after some seconds. When Ethernet works again, the stream goes back to it. Nothing needs to be set for this: C64 Stream finds the Wi-Fi address of the device while Ethernet works. The device must therefore have been connected to Wi-Fi for a few seconds while it streamed over Ethernet. Choose **Ethernet** or **Wi-Fi** to use only that connection.
 
 **Connection in use** shows which one carries the stream. If there is none, or if Wi-Fi loses packets, it shows the reason and what helps.
 
@@ -373,7 +373,7 @@ These options apply to Wi-Fi only and are hidden while **Connection** is **Ether
 
 The picture has the same pixels over both connections. The sound over Wi-Fi is the same too, unless you choose Mono or 24 kHz. Lost sound is filled with similar sound, so sound and picture stay together. Effects, recording and CSV logs work alike on both connections.
 
-The device sends its Wi-Fi stream to one receiver only. If another computer receives it, C64 Stream does not interrupt it: **Connection in use** shows the address of the receiver, and **Take Over Wi-Fi Stream** sends the stream to this computer instead.
+The device sends its Wi-Fi stream to one receiver only. If another computer receives it, C64 Stream does not interrupt it: **Connection in use** shows the address of the receiver, and **Take Over Wi-Fi Stream** sends the stream to this computer instead. The device ends the other stream first, so if it then cannot start the new one, neither computer receives it.
 
 ---
 
