@@ -24,7 +24,6 @@ See <https://www.gnu.org/licenses/> for details.
 #include "c64-network-fifo.h"
 #include "c64-stream-link.h"
 #include "c64-rest-stream.h"
-#include "c64-sound-sender.h"
 #include "c64-wifi-start.h"
 #include "c64-effect-afterglow.h"
 #include "c64-color.h"
@@ -268,11 +267,10 @@ struct c64_source {
     // Network
     socket_t video_socket;
     socket_t audio_socket;
-    c64_link_t socket_link;          // link whose ports they have; set before the receivers start
-    uint32_t socket_ports[2];        // the ports of picture and sound, 0 while closed
-    socket_t held_sockets[2];        // bound for the next start, see c64_link_hold_ports
-    uint32_t held_ports[2];          // 0 for none
-    volatile uint64_t sound_from_ns; // earlier sound is not played, see c64_ports_quiet_until
+    c64_link_t socket_link;   // link whose ports they have; set before the receivers start
+    uint32_t socket_ports[2]; // the ports of picture and sound, 0 while closed
+    socket_t held_sockets[2]; // bound for the next start, see c64_link_hold_ports
+    uint32_t held_ports[2];   // 0 for none
     socket_t control_socket;
     pthread_t video_thread;
     pthread_t video_processor_thread;
@@ -501,17 +499,16 @@ struct c64_source {
     char wired_other_receiver[64];          // who has the wired one
     volatile bool other_link_free;          // nobody uses the link that the setting excludes
     volatile uint32_t wifi_sender_ip;       // address the Wi-Fi stream comes from, 0 while unknown (network byte order)
-    struct c64_sound_senders sound_senders; // who may be heard; written by the retry worker
-    struct c64_sound_senders handover_sound_senders; // the same for the previous device
-    volatile bool sound_sender_unknown;              // all sound comes from an address that may not be heard
-    volatile long sound_not_played;                  // received sound packets that were dropped behind the receiver
-    volatile bool sound_format_unknown;              // the device sends our sound in a format that is not played
-    uint64_t late_start_ns;             // retry worker: a start without an answer can run until then, 0 for none
-    volatile uint64_t link_check_at_ns; // next run of the worker for the link, 0 for none; see c64_link_plan_check
-    uint64_t link_started_ns;           // first accepted start since the last picture, 0 for none; retry worker only
-    volatile bool wifi_lossy;           // the Wi-Fi stream loses packets now
-    volatile bool wifi_sound_refused;   // the picture runs over Wi-Fi, and the device did not start its sound
-    char device_identity[64];           // id of the device at ip_address, empty while unknown; under config_mutex
+    volatile bool sound_confirmed;          // sound can be received
+    volatile bool handover_sound_confirmed; // confirmation for the previous device
+    volatile long sound_not_played;         // received sound packets that were dropped behind the receiver
+    volatile bool sound_format_unknown;     // the device sends our sound in a format that is not played
+    uint64_t late_start_ns;                 // retry worker: a start without an answer can run until then, 0 for none
+    volatile uint64_t link_check_at_ns;     // next run of the worker for the link, 0 for none; see c64_link_plan_check
+    uint64_t link_started_ns;         // first accepted start since the last picture, 0 for none; retry worker only
+    volatile bool wifi_lossy;         // the Wi-Fi stream loses packets now
+    volatile bool wifi_sound_refused; // the picture runs over Wi-Fi, and the device did not start its sound
+    char device_identity[64];         // id of the device at ip_address, empty while unknown; under config_mutex
     // Losses of the Wi-Fi stream, counted by the receive threads.
     volatile long wifi_video_packets_lost;
     volatile long wifi_pictures_lost;

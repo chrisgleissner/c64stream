@@ -162,44 +162,30 @@ until the sender is known to be the device. Two decisions are separate:
 
 ## Which packets are played
 
-The packets of the wired sound have no mark, and data of the Wi-Fi sound played as samples is noise at full volume.
-A Wi-Fi packet never has the 770 bytes of a wired one: a packet that would is sent with one more byte of 0. These rules
-apply, so that a cut or late packet is not played either:
+- **Port.** Ethernet uses the configured ports. Wi-Fi uses ports offset by 10, or by 20 when the configured
+  ports are 10 apart. The offset is subtracted if adding it would exceed the port range. The source closes
+  the old sockets when it changes links.
+- **Length.** Ethernet sound is exactly 770 bytes of sequence number and PCM samples. Wi-Fi sound never has
+  that length. The device adds a zero byte if a packed block would be 770 bytes. The receiver uses the length
+  to identify the link and drops sound from the other link. Every packed block must decode to its last byte,
+  with all samples within 16 bits.
+- **Device.** The receive filter checks the sender against the addresses known for the selected device.
+  A receive-only source with host `0.0.0.0` uses one pair of ports and selects Wi-Fi when it receives a Wi-Fi
+  picture. The length still determines how each sound packet is read.
+- **Stream list.** When the device provides a list, the sound entry must name this receiver and declare
+  `pcm` for Ethernet or `rice` for Wi-Fi. An unsupported encoding keeps the sound silent and appears in
+  the status. The picture must declare `raw` or `context` for its link.
 
-- **Port.** Each link has its own ports. Ethernet uses the configured ones, and Wi-Fi those 10 above
-  (`c64_wifi_port_step`; 20 above when the configured ports are 10 apart, below them at the end of the range). At a
-  change of the link the old sockets are closed. A late packet of the other link therefore reaches no socket, also when
-  both interfaces of the device have the same address. When a former port of one link becomes a port of the other one, its
-  sound is silent for 5 seconds after the change.
-- **Sender** (`c64-sound-sender.h`). After each start, `GET /v1/streams` has to show the entry of this source: stream,
-  interface and receiver. Only its `source_ip` is heard. Until the list has answered, or without such an entry, the sound is
-  silent.
-- **Format.** `encoding` of that entry has to be `pcm` or `rice` for the sound and `raw` or `context` for the picture.
-  Otherwise nothing is played, and the status says so.
-- **Length and content** can only refuse a packet. Wired sound has exactly 770 bytes. A Wi-Fi packet has another length and
-  has to decode to its last byte, with all samples within 16 bits.
-
-Three cases have no entry in the list:
-
-- Firmware without the list has no Wi-Fi streams. Every sender that belongs to the device is a wired one.
-- A device that refuses the REST connection can only be asked over the legacy protocol. Its packets of 770 bytes are played when the sender has never
-  sent another length and eight packets in a row have consecutive numbers.
-- A source with the host `0.0.0.0` only receives and has one port for both links. The same rule applies to it. A Wi-Fi picture
-  shows that its sender uses Wi-Fi; from then on its sound is read as Wi-Fi sound only.
-
-A gateway or a container can change the sender. When the list has an entry of this source, but the sound comes from another
-address, it stays silent, and after 5 seconds the status names this cause.
-
-Only a `404` or a refused connection to the REST port means older firmware. A list that has answered once and then answers
-`404` counts as a fault.
+Firmware that returns `404` or refuses the REST connection can start wired streams without a list. A list that
+has answered once and then returns `404` counts as a fault.
 
 ### The last check before the output
 
 All sound leaves the plugin through `c64_audio_output`, for OBS and for `audio.wav`. A receiver that has recognised and
 decoded a packet completely adds a seal over all its bytes (`c64-audio-guard.h`). `c64_process_audio_packet` plays silence for
 a packet without a valid seal, for example from a slot of the network buffer that was read late, and for data that has the
-statistics of coded data. Packets that are repeated, late or out of a new sequence do not reach it. Queued sound, the history for filling gaps and
-the timeline are cleared at every start.
+statistics of coded data. Ethernet sound needs three packets in sequence before it is audible. The sequence and timeline
+checks reject late and repeated packets. The source clears queued sound, the history for filling gaps and the timeline at every start.
 
 A filled gap is never louder than the sound that it was made from: each side stays within its peak of the last 20 ms. It is
 made only from sound that was played. A gap is silent after 40 ms, so sound from before a long gap fills no later one. When a packet is dropped behind the receiver, the history starts again.

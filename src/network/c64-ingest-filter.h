@@ -129,8 +129,8 @@ static inline bool c64_packet_on_active_link(const struct c64_source *context, b
     return from_handover || active == C64_LINK_NONE || wifi == (active == C64_LINK_WIFI);
 }
 
-/** Whether the source plays the Wi-Fi stream. A receive-only source has no link
- * in use and knows it by the sender of the picture. */
+/** Whether the source plays the Wi-Fi stream. A receive-only source selects
+ * Wi-Fi when it receives a Wi-Fi picture. */
 static inline bool c64_source_on_wifi(const struct c64_source *context)
 {
     const long active = os_atomic_load_long(&context->active_link);

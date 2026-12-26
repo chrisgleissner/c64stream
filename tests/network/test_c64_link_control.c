@@ -95,13 +95,6 @@ void c64_schedule_retry_task(struct c64_source *context, const char *reason)
     g_scheduled++;
 }
 
-uint64_t c64_ports_note(uint32_t port, bool wifi)
-{
-    (void)port;
-    (void)wifi;
-    return os_gettime_ns() + 5000000000ULL;
-}
-
 void c64_source_request_properties_refresh(struct c64_source *context)
 {
     (void)context;
@@ -1003,100 +996,44 @@ static void a_closed_rest_port_is_old_firmware(void)
     tear_down();
 }
 
-// --- Who may be heard. ---
-
-static c64_sound_format_t sound_at(c64_link_t port, const char *ip)
+// The list can identify the wired address of the selected device.
+static void the_list_identifies_the_other_address(void)
 {
-    return c64_sound_format(&g_ctx->sound_senders, port, g_ctx->wifi_sender_ip, sender(ip).sin_addr.s_addr);
-}
-
-// At the port of the link in use, the only one that is open.
-static c64_sound_format_t sound_from(const char *ip)
-{
-    return sound_at((c64_link_t)g_ctx->active_link, ip);
-}
-
-static void only_the_listed_sender_is_heard(void)
-{
-    static const char *const stranger = "192.0.2.77";
-    set_up();
-    assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_NONE); // before the first start
-    assert(start_streams());
-    assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_PLAIN);
-    // A gateway that changes the address: silence.
-    assert(sound_from(stranger) == C64_SOUND_NONE);
-    stop_streams();
-    assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_NONE);
-    // A Wi-Fi sound is known, whoever gets it.
-    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, OTHER_AUDIO);
-    assert(start_streams());
-    assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_PLAIN);
-    assert(sound_from(FAKE_WIFI_IP) == C64_SOUND_NONE && sound_from(stranger) == C64_SOUND_NONE);
-    stop_streams();
-    fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, "");
-    // Over Wi-Fi, late packets of the wired stream are not heard, and the other way round.
-    start_on_wifi();
-    assert(sound_from(FAKE_WIFI_IP) == C64_SOUND_PACKED);
-    assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_NONE && sound_from(stranger) == C64_SOUND_NONE);
-    FAKE_SET(&g_device, wired_status, 200);
-    g_ctx->stream_link.next = C64_LINK_ETHERNET;
-    assert(start_streams());
-    assert(sound_from(FAKE_WIFI_IP) == C64_SOUND_NONE && sound_from(FAKE_WIRED_IP) == C64_SOUND_PLAIN);
-    tear_down();
-
-    // The configured address is the Wi-Fi one: the list names the other.
     set_up();
     FAKE_SET(&g_device, wired_ip[8], '3'); // 192.0.2.30
     assert(start_streams());
-    assert(sound_from("192.0.2.30") == C64_SOUND_PLAIN);
     const struct sockaddr_in wired = sender("192.0.2.30");
+    const struct sockaddr_in stranger = sender("192.0.2.77");
     assert(c64_packet_from_expected_peer(g_ctx, &wired));
+    assert(!c64_packet_from_expected_peer(g_ctx, &stranger));
     tear_down();
+}
 
-    // Another client has replaced our sound, or the start did not succeed.
+static void only_sound_for_our_receiver_is_confirmed(void)
+{
     set_up();
     assert(c64_link_start_video(g_ctx, HOST, 64, VIDEO_DEST, AUDIO_DEST));
     fake_wifi_set_receiver(&g_device, FAKE_ETHERNET, FAKE_AUDIO, OTHER_AUDIO);
     assert(c64_link_confirm(g_ctx, AUDIO_DEST));
-    assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_NONE);
+    assert(!g_ctx->sound_confirmed);
     tear_down();
-
-    // Firmware without the list has no Wi-Fi streams.
-    set_up();
-    FAKE_SET(&g_device, has_wifi_api, false);
-    assert(start_streams());
-    assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_PLAIN && sound_from(stranger) == C64_SOUND_PLAIN);
-    tear_down();
-
-    // No answer to the list, or no requests at all.
-    for (int i = 0; i < 2; i++) {
-        set_up();
-        c64_rest_client_retarget(g_ctx->rest_client, "http://127.0.0.1:1", NULL);
-        assert(c64_link_start_video(g_ctx, i ? HOST : "0.0.0.0", 64, VIDEO_DEST, AUDIO_DEST));
-        assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_BY_LENGTH);
-        tear_down();
-    }
 }
 
-// Both interfaces can have the same address. The port then tells the format.
+// Both interfaces can send sound from the same address.
 static void one_address_for_both_links_is_enough(void)
 {
     set_up();
     FAKE_SET(&g_device, wired_ip[9], '1'); // the Wi-Fi address
     start_on_wifi();
     assert(receives(FAKE_WIFI, FAKE_AUDIO, "192.0.2.10:21011"));
-    assert(sound_from(FAKE_WIFI_IP) == C64_SOUND_PACKED);
-    assert(sound_at(C64_LINK_ETHERNET, FAKE_WIFI_IP) == C64_SOUND_NONE);
     FAKE_SET(&g_device, wired_status, 200);
     g_ctx->stream_link.next = C64_LINK_ETHERNET;
     assert(start_streams());
     assert(receives(FAKE_ETHERNET, FAKE_AUDIO, "192.0.2.10:21001"));
-    assert(sound_from(FAKE_WIFI_IP) == C64_SOUND_PLAIN);
-    assert(sound_at(C64_LINK_WIFI, FAKE_WIFI_IP) == C64_SOUND_NONE);
-    // Somebody lets the Wi-Fi sound go to the port for Ethernet.
+    // Both links can send to the same port without muting Ethernet.
     fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, AUDIO_DEST);
     assert(c64_link_confirm(g_ctx, AUDIO_DEST));
-    assert(sound_from(FAKE_WIFI_IP) == C64_SOUND_NONE);
+    assert(g_ctx->sound_confirmed);
     tear_down();
 
     // The ports for Wi-Fi are never those for Ethernet, and always valid.
@@ -1122,7 +1059,7 @@ static void a_port_that_is_taken_leaves_the_stream_alone(void)
     assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
     assert(fake_wifi_logged(&g_device, "PUT") == 0);
     assert(g_ctx->active_link == C64_LINK_ETHERNET && status_is(C64_LINK_STATUS_ETHERNET));
-    assert(sound_from(FAKE_WIRED_IP) == C64_SOUND_PLAIN);
+    assert(g_ctx->sound_confirmed);
     g_taken_port = 0;
     tear_down();
 
@@ -1134,7 +1071,7 @@ static void a_port_that_is_taken_leaves_the_stream_alone(void)
     fake_wifi_clear_log(&g_device);
     assert(!c64_link_probe_ethernet(g_ctx, VIDEO_DEST, AUDIO_DEST));
     assert(fake_wifi_logged(&g_device, "PUT") == 0 && g_ctx->held_ports[0] == 0);
-    assert(sound_from(FAKE_WIFI_IP) == C64_SOUND_PACKED);
+    assert(g_ctx->sound_confirmed);
     g_taken_port = 0;
     tear_down();
 }
@@ -1147,8 +1084,7 @@ static void a_stream_of_the_other_link_at_our_ports_is_ended(void)
     fake_wifi_set_receiver(&g_device, FAKE_WIFI, FAKE_AUDIO, AUDIO_DEST);
     assert(start_streams());
     assert(fake_wifi_logged(&g_device, "video:stop_wifi") == 1 && fake_wifi_logged(&g_device, "audio:stop_wifi") == 1);
-    assert(g_ctx->active_link == C64_LINK_ETHERNET && sound_from(FAKE_WIRED_IP) == C64_SOUND_PLAIN);
-    assert(g_ctx->sound_from_ns > os_gettime_ns() + 3 * S); // its late packets are not heard
+    assert(g_ctx->active_link == C64_LINK_ETHERNET);
     tear_down();
 
     // At our ports for Wi-Fi.
@@ -1160,8 +1096,7 @@ static void a_stream_of_the_other_link_at_our_ports_is_ended(void)
     g_ctx->stream_link.next = C64_LINK_WIFI;
     assert(start_streams());
     assert(fake_wifi_logged(&g_device, "audio:stop") == 1);
-    assert(g_ctx->active_link == C64_LINK_WIFI && sound_from(FAKE_WIFI_IP) == C64_SOUND_PACKED);
-    assert(g_ctx->sound_from_ns > os_gettime_ns() + 3 * S);
+    assert(g_ctx->active_link == C64_LINK_WIFI);
     tear_down();
 }
 
@@ -1209,7 +1144,7 @@ static void an_unknown_format_is_not_played(void)
             snprintf(g_device.encoding, sizeof(g_device.encoding), "%s",
                      i ? (wifi ? "rice" : "pcm") : (wifi ? "context" : "raw"));
             const bool started = start_streams();
-            assert(sound_from(wifi ? FAKE_WIFI_IP : FAKE_WIRED_IP) == C64_SOUND_NONE);
+            assert(!g_ctx->sound_confirmed);
             assert(started == (i == 0));
             assert(g_ctx->sound_format_unknown == (i == 0));
             assert(status_is(i ? C64_LINK_STATUS_UNKNOWN_FORMAT
@@ -1227,7 +1162,6 @@ static void a_list_that_is_gone_is_a_fault(void)
     fake_wifi_clear_log(&g_device);
     assert(!start_streams());
     assert(g_ctx->has_stream_list && fake_wifi_logged(&g_device, ":start") == 0);
-    assert(sound_at(C64_LINK_ETHERNET, "192.0.2.77") != C64_SOUND_PLAIN);
     tear_down();
 }
 
@@ -1240,14 +1174,13 @@ static void sound_is_heard_once_the_list_answers(void)
         FAKE_SET(&g_device, list_status, 500);
         assert(c64_link_start_audio(g_ctx, HOST, 64, AUDIO_DEST));
         g_ctx->streaming = true;
-        const char *source = wifi ? FAKE_WIFI_IP : FAKE_WIRED_IP;
-        assert(sound_from(source) == C64_SOUND_NONE);
+        assert(!g_ctx->sound_confirmed);
         c64_link_plan_check(g_ctx);
         run_for(20, false);
-        assert(sound_from(source) == C64_SOUND_NONE);
+        assert(!g_ctx->sound_confirmed);
         FAKE_SET(&g_device, list_status, 0);
         run_for(60, false);
-        assert(sound_from(source) == (wifi ? C64_SOUND_PACKED : C64_SOUND_PLAIN));
+        assert(g_ctx->sound_confirmed);
         tear_down();
     }
 }
@@ -2695,7 +2628,8 @@ int main(void)
     RUN_TEST(a_stream_of_another_client_is_not_ended_for_its_port);
     RUN_TEST(an_unknown_format_is_not_played);
     RUN_TEST(a_list_that_is_gone_is_a_fault);
-    RUN_TEST(only_the_listed_sender_is_heard);
+    RUN_TEST(the_list_identifies_the_other_address);
+    RUN_TEST(only_sound_for_our_receiver_is_confirmed);
     RUN_TEST(sound_is_heard_once_the_list_answers);
     RUN_TEST(a_failed_take_over_is_told);
     RUN_TEST(a_stream_that_was_taken_from_us_is_left_alone);

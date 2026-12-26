@@ -53,7 +53,6 @@ static void add_status(obs_properties_t *props, struct c64_source *context)
     const bool good = link_status == C64_LINK_STATUS_IDLE ||
                       ((link_status == C64_LINK_STATUS_ETHERNET ||
                         (link_status == C64_LINK_STATUS_WIFI && !os_atomic_load_bool(&context->wifi_lossy))) &&
-                       !os_atomic_load_bool(&context->sound_sender_unknown) &&
                        !os_atomic_load_bool(&context->sound_format_unknown));
     obs_property_text_set_info_type(prop, good ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
 

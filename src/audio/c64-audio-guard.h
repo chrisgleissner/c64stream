@@ -11,9 +11,8 @@ See <https://www.gnu.org/licenses/> for details.
 /* Data that is played as sound although it is none is noise at full volume,
  * which can damage hearing. So sound leaves the plugin only if it was recognised:
  *
- * 1. The audio receiver recognises a packet by its sender (c64_sound_format),
- *    its length or complete decoding, and its number (c64_audio_sequence_take),
- *    and seals it.
+ * 1. The audio receiver checks the sender, length and sequence number. It decodes
+ *    Wi-Fi packets completely and seals the PCM it queues.
  * 2. c64_audio_output, the only function that hands sound to OBS and to the
  *    recording, plays silence for a packet whose seal is not intact or whose
  *    samples look like coded data (c64_audio_guard_allows).
@@ -65,8 +64,6 @@ struct c64_audio_sequence {
 };
 
 #define C64_AUDIO_PLAIN_SEQUENCE {.ahead = 8, .behind = 8, .confirm = 3}
-// For a sender that nothing tells but the length of its packets.
-#define C64_AUDIO_UNPROVEN_SEQUENCE {.ahead = 8, .behind = 8, .confirm = 8}
 #define C64_AUDIO_PACKED_SEQUENCE {.ahead = 250, .behind = 16, .confirm = 2}
 
 /* Whether the packet with this number may be played. */
