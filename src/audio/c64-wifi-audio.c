@@ -29,7 +29,7 @@ static bool read_bits(struct bit_reader *reader, unsigned count, uint32_t *value
     uint32_t result = 0;
     unsigned done = 0;
     while (done < count) {
-        const unsigned offset = reader->at & 7;
+        const unsigned offset = (unsigned)(reader->at & 7);
         unsigned take = 8 - offset;
         if (take > count - done) {
             take = count - done;
@@ -128,6 +128,11 @@ void c64_wifi_audio_init(struct c64_wifi_audio *audio, c64_wifi_audio_sink_t sin
     audio->sink = sink;
     audio->opaque = opaque;
     audio->size = C64_WIFI_AUDIO_BLOCK_PAIRS;
+}
+
+void c64_wifi_audio_opened(struct c64_wifi_audio *audio)
+{
+    audio->opened = audio->block_set;
 }
 
 static void put_pair(struct c64_wifi_audio *audio, int16_t left, int16_t right)
@@ -334,7 +339,9 @@ enum c64_wifi_audio_result c64_wifi_audio_feed(struct c64_wifi_audio *audio, con
     const uint16_t number = (uint16_t)(data[0] | (data[1] << 8));
     unsigned missing = 0;
     bool restarted = false;
-    if (audio->block_set && number == audio->block) {
+    if (audio->opened) {
+        restarted = true;
+    } else if (audio->block_set && number == audio->block) {
         if (block->first == 0 || block->first < audio->filled || block->size != audio->size) {
             audio->dropped++;
             return C64_WIFI_AUDIO_DROPPED;
@@ -373,6 +380,7 @@ enum c64_wifi_audio_result c64_wifi_audio_feed(struct c64_wifi_audio *audio, con
         }
     }
     audio->packets++;
+    audio->opened = false;
     audio->block_set = true;
     audio->block = number;
     audio->size = block->size;

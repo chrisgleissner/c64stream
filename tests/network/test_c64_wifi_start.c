@@ -13,6 +13,8 @@ See <https://www.gnu.org/licenses/> for details.
 #endif
 
 #include "c64-wifi-start.h"
+#include "c64-wifi-audio.h"
+#include "wifi_stream_encoder.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -111,6 +113,140 @@ static void nothing_starts_before_the_origin(void)
     assert(c64_wifi_start_index(&start, 2, 0, ORIGIN, FRAME, ORIGIN, &index) && index == 0);
 }
 
+static void a_picture_every_few_seconds_does_not_wait_long(void)
+{
+    struct c64_wifi_start start = {0};
+    uint64_t index = 0;
+    const uint64_t step = 255 * FRAME;
+    assert(!c64_wifi_start_index(&start, 10, 1, ORIGIN, FRAME, ORIGIN, &index));
+    assert(c64_wifi_start_index(&start, 265, 1, ORIGIN + 100 * MS + step, FRAME, ORIGIN, &index));
+    assert(index == 255 + 6);
+}
+
+// --- Sound that starts again while the timeline goes on. ---
+
+static struct c64_audio_timeline g_timeline;
+static struct c64_wifi_start g_sound;
+static struct c64_wifi_start g_picture;
+static uint64_t g_now;
+static uint64_t g_true_time; // when the packet would arrive without a delay
+static uint64_t g_last_index;
+static uint64_t g_played;
+static uint64_t g_concealed;
+static int64_t g_error;
+
+static void take_sound(void *opaque, const uint8_t *packet, size_t size)
+{
+    (void)opaque;
+    assert(size == 770);
+    uint64_t index = 0;
+    uint32_t gap = 0;
+    const uint16_t number = (uint16_t)(packet[0] | (packet[1] << 8));
+    const enum c64_audio_seq_action action = c64_wifi_sound_advance(
+        &g_timeline, &g_sound, &g_picture, number, g_now, SOUND, ORIGIN, (g_now - ORIGIN) / SOUND, &index, &gap);
+    if (action != C64_AUDIO_SEQ_DROP) {
+        assert(g_played == 0 || index == g_last_index + 1 + gap || action == C64_AUDIO_SEQ_RESYNC);
+        assert(g_played == 0 || index > g_last_index);
+        g_last_index = index;
+        g_played++;
+        g_concealed += gap;
+        g_error = (int64_t)(ORIGIN + index * SOUND) - (int64_t)g_true_time;
+    }
+    g_true_time += SOUND;
+}
+
+// Sends `count` blocks from `number` on, as the device does after a start: the
+// first one `early` before the steady stream that begins at `runs`.
+static void send_sound(struct c64_wifi_audio *audio, uint16_t number, unsigned count, uint64_t runs, uint64_t early)
+{
+    static const int16_t silence[2 * 384];
+    for (unsigned i = 0; i < count; i++) {
+        uint8_t packet[C64_WIFI_AUDIO_MAX_PACKET_SIZE];
+        unsigned sent = 0;
+        const size_t size = wifi_enc_sound(silence, 0, (uint16_t)(number + i), true, false, 0, packet, &sent);
+        g_true_time = runs + i * 2 * SOUND;
+        g_now = i == 0 ? runs - early : g_true_time;
+        assert(c64_wifi_audio_feed(audio, packet, size) != C64_WIFI_AUDIO_MALFORMED);
+    }
+}
+
+static void begin_sound(struct c64_wifi_audio *audio, uint16_t number, unsigned count)
+{
+    memset(&g_timeline, 0, sizeof(g_timeline));
+    g_sound = g_picture = (struct c64_wifi_start){0};
+    g_picture.set = g_picture.placed = true;
+    g_played = g_concealed = 0;
+    c64_wifi_audio_init(audio, take_sound, NULL);
+    send_sound(audio, number, count, ORIGIN + 100 * MS, 100 * MS);
+    assert(g_played > 0 && llabs(g_error) <= (int64_t)SOUND);
+    assert(g_picture.placed); // the picture was placed by itself
+}
+
+static void sound_that_starts_again_is_placed_again(void)
+{
+    static struct c64_wifi_audio audio;
+    // The number that the stream had reached before it starts again with 0.
+    static const uint16_t reached[] = {300, 20, 40000, 65336, 0, 10, 65500, 65300};
+    for (size_t i = 0; i < sizeof(reached) / sizeof(reached[0]); i++) {
+        begin_sound(&audio, (uint16_t)(reached[i] - 299), 300);
+        if (i > 1) { // a number that shows it needs no opening packet
+            c64_wifi_audio_opened(&audio);
+        }
+        const uint64_t runs = g_true_time + 1500 * MS;
+        const uint64_t before = g_last_index;
+        send_sound(&audio, 0, 300, runs, 100 * MS);
+        assert(llabs(g_error) <= (int64_t)SOUND);
+        assert(!g_picture.set && !g_picture.placed); // the picture is placed by the same clock
+        // Nothing is left out of a recording.
+        assert(g_concealed >= 370 && g_concealed + g_played > g_last_index - before);
+    }
+}
+
+static void a_gap_is_no_new_start(void)
+{
+    static struct c64_wifi_audio audio;
+    static const unsigned lost[] = {1, 10, 60, 120, 240};
+    for (size_t i = 0; i < sizeof(lost) / sizeof(lost[0]); i++) {
+        begin_sound(&audio, 65400, 300);
+        const uint64_t runs = g_true_time + lost[i] * 2 * SOUND;
+        const uint64_t played = g_played;
+        send_sound(&audio, (uint16_t)(65400 + 300 + lost[i]), 10, runs, 0);
+        assert(g_picture.placed);
+        assert(g_played >= played + 20);
+        assert(llabs(g_error) <= (int64_t)SOUND);
+    }
+    // Packets that were held up for 0.4 s and arrive at once.
+    begin_sound(&audio, 1, 300);
+    const uint64_t played = g_played;
+    const uint64_t runs = g_true_time;
+    for (unsigned i = 0; i < 50; i++) {
+        const uint64_t due = runs + i * 2 * SOUND;
+        send_sound(&audio, (uint16_t)(301 + i), 1, due, due - (runs + 400 * MS + i * 10000));
+    }
+    assert(g_picture.placed && g_played == played + 100 && g_concealed == 0);
+}
+
+static void a_new_start_is_told_from_a_pause(void)
+{
+    struct c64_wifi_start start = {.placed = true, .newest = 100, .before = 100, .newest_ns = 1, .before_ns = 1};
+    const struct c64_wifi_start placed = start;
+    // The pictures of an outage are missing, and their numbers too.
+    assert(!c64_wifi_start_again(&start, (uint16_t)(100 + 600), 1 + 600 * FRAME, FRAME));
+    // Two packets whose times are the wrong way round.
+    start = placed;
+    start.before_ns = start.newest_ns = 1 + MS;
+    assert(!c64_wifi_start_again(&start, 101, 1, FRAME));
+    // The device was restarted: its numbers begin anew.
+    start = placed;
+    assert(c64_wifi_start_again(&start, 3, 1 + 600 * FRAME, FRAME) && !start.placed);
+    start = placed;
+    assert(c64_wifi_start_again(&start, 200, 1 + 600 * FRAME, FRAME));
+    start = placed;
+    assert(c64_wifi_start_again(&start, 5000, 1 + 600 * FRAME, FRAME));
+    start = placed;
+    assert(c64_wifi_start_again(&start, 101, 1 + C64_WIFI_START_PAUSE_NS, FRAME));
+}
+
 #define RUN_TEST(name)                          \
     do {                                        \
         printf("Running test: %s ... ", #name); \
@@ -124,6 +260,10 @@ int main(void)
     RUN_TEST(a_stream_that_comes_late_is_watched_too);
     RUN_TEST(a_restart_and_another_format_are_watched_again);
     RUN_TEST(nothing_starts_before_the_origin);
+    RUN_TEST(a_picture_every_few_seconds_does_not_wait_long);
+    RUN_TEST(sound_that_starts_again_is_placed_again);
+    RUN_TEST(a_gap_is_no_new_start);
+    RUN_TEST(a_new_start_is_told_from_a_pause);
     printf("All Wi-Fi start tests passed\n");
     return 0;
 }

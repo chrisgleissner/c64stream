@@ -32,6 +32,7 @@ extern "C" {
 #endif
 
 #define C64_WIFI_AUDIO_HEADER_SIZE 4
+#define C64_WIFI_AUDIO_OPENING_SIZE 2 // the device opens every stream with a packet of this size
 #define C64_WIFI_AUDIO_MAX_PACKET_SIZE 1440
 #define C64_WIFI_AUDIO_BLOCK_PAIRS 384    // 8 ms at 48 kHz; half of it at 24 kHz
 #define C64_WIFI_AUDIO_OUT_PAIRS 192      // pairs in an Ethernet audio packet
@@ -66,6 +67,7 @@ struct c64_wifi_audio {
     void *opaque;
 
     bool block_set;
+    bool opened;     // the next packet belongs to another stream
     uint16_t block;  // number of the newest block
     unsigned size;   // pairs of that block
     unsigned filled; // pairs of it that have arrived
@@ -93,6 +95,10 @@ struct c64_wifi_audio {
 };
 
 void c64_wifi_audio_init(struct c64_wifi_audio *audio, c64_wifi_audio_sink_t sink, void *opaque);
+
+/* The device has opened a stream: the next packet starts one, whatever its
+ * number is. */
+void c64_wifi_audio_opened(struct c64_wifi_audio *audio);
 
 enum c64_wifi_audio_result c64_wifi_audio_feed(struct c64_wifi_audio *audio, const uint8_t *data, size_t size);
 

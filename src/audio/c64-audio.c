@@ -131,8 +131,8 @@ void *audio_thread_func(void *data)
         // Keep the socket receive path minimal to avoid receiver-side backpressure.
         // No parsing, no sorting, no per-packet logging, no blocking.
         const bool wifi = c64_audio_packet_is_wifi(context, &sender_addr);
-        // The device opens every stream with a packet of two bytes.
-        if (wifi ? received <= C64_WIFI_AUDIO_HEADER_SIZE : received != C64_AUDIO_PACKET_SIZE) {
+        const bool opening = wifi && received == C64_WIFI_AUDIO_OPENING_SIZE;
+        if (!opening && (wifi ? received <= C64_WIFI_AUDIO_HEADER_SIZE : received != C64_AUDIO_PACKET_SIZE)) {
             continue;
         }
 
@@ -151,6 +151,12 @@ void *audio_thread_func(void *data)
         }
 
         if (!c64_packet_on_active_link(context, wifi, from_handover)) {
+            continue;
+        }
+        if (opening) {
+            if (wifi_audio) {
+                c64_wifi_audio_opened(wifi_audio);
+            }
             continue;
         }
 
@@ -420,24 +426,17 @@ void c64_process_audio_packet(struct c64_source *context, const uint8_t *audio_d
     const uint64_t now_ns = os_gettime_ns();
     const uint64_t now_slot =
         now_ns > context->stream_start_ns ? (now_ns - context->stream_start_ns) / context->audio_interval_ns : 0;
-    uint64_t first_index = 0;
-    if (context->audio_packet_count == 0 && c64_source_on_wifi(context) &&
-        !c64_wifi_start_index(&context->wifi_sound_start, packet_seq, 2, timestamp_ns, context->audio_interval_ns,
-                              context->stream_start_ns, &first_index)) {
-        return;
-    }
     uint64_t packet_index = 0;
     uint32_t conceal_gap = 0;
     const enum c64_audio_seq_action action =
-        c64_audio_timeline_advance(&context->audio_timeline, packet_seq, now_slot, &packet_index, &conceal_gap);
+        c64_source_on_wifi(context)
+            ? c64_wifi_sound_advance(&context->audio_timeline, &context->wifi_sound_start, &context->wifi_picture_start,
+                                     packet_seq, timestamp_ns, context->audio_interval_ns, context->stream_start_ns,
+                                     now_slot, &packet_index, &conceal_gap)
+            : c64_audio_timeline_advance(&context->audio_timeline, packet_seq, now_slot, &packet_index, &conceal_gap);
     if (action == C64_AUDIO_SEQ_DROP) {
         c64_audio_log_network_errors(context, false);
         return;
-    }
-
-    if (context->audio_packet_count == 0) {
-        packet_index += first_index;
-        context->audio_timeline.packet_index = packet_index;
     }
 
     if (action == C64_AUDIO_SEQ_RESYNC) {

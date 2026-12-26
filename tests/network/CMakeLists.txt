@@ -414,8 +414,19 @@ add_executable(test_c64_stream_link test_c64_stream_link.c ${CMAKE_SOURCE_DIR}/s
 target_include_directories(test_c64_stream_link PRIVATE ${CMAKE_SOURCE_DIR}/src/network)
 add_test(NAME c64_stream_link COMMAND test_c64_stream_link)
 
-add_executable(test_c64_wifi_start test_c64_wifi_start.c)
-target_include_directories(test_c64_wifi_start PRIVATE ${CMAKE_SOURCE_DIR}/src/network)
+add_executable(
+  test_c64_wifi_start
+  test_c64_wifi_start.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-audio-timeline.c
+  ${CMAKE_SOURCE_DIR}/src/audio/c64-wifi-audio.c
+)
+target_include_directories(
+  test_c64_wifi_start
+  PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/network ${CMAKE_SOURCE_DIR}/src/audio
+)
+if(UNIX)
+  target_link_libraries(test_c64_wifi_start PRIVATE m)
+endif()
 add_test(NAME c64_wifi_start COMMAND test_c64_wifi_start)
 
 # Link control and the real REST client against an in-process fake device

@@ -431,7 +431,7 @@ __attribute__((target("avx2"))) static void c64_afterglow_avx2(uint32_t *acc, co
 
 // Forward declarations
 static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16_t frame_num, uint64_t arrival_ns);
-static void c64_record_wifi_repeats(struct c64_source *context, uint16_t frame_num);
+static void c64_record_wifi_repeats(struct c64_source *context, uint64_t missing);
 
 static const uint32_t *c64_get_afterglow_output_pixels(struct c64_source *context, const uint32_t *curr_pixels,
                                                        size_t pixel_count)
@@ -570,16 +570,19 @@ static bool c64_debug_frame_is_all_white_fast_probe(const uint32_t *pixels, uint
 // Direct frame rendering with row interpolation for missing packets
 void c64_render_frame_direct(struct c64_source *context, struct frame_assembly *frame, uint64_t timestamp_ns)
 {
-    c64_record_wifi_repeats(context, frame->frame_num);
-
     // First, assemble the frame with interpolation for missing rows
     c64_assemble_frame_with_interpolation(context, frame);
 
     // Generate monotonic synthetic timestamp based on a shared stream_start_ns and frame index.
+    const bool goes_on = context->video_ts_frame_num_set;
+    const uint64_t previous_index = context->video_frame_index;
     uint64_t monotonic_timestamp = c64_calculate_ideal_timestamp(context, frame->frame_num, timestamp_ns);
     if (monotonic_timestamp == 0) {
         // If we cannot generate a synthetic timestamp yet, do not submit video with a zero timestamp.
         return;
+    }
+    if (goes_on) {
+        c64_record_wifi_repeats(context, context->video_frame_index - previous_index - 1);
     }
 
     // Apply afterglow in the video thread (prevents races/flicker with raw frame_buffer).
@@ -1299,17 +1302,25 @@ static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16
         return 0;
     }
 
-    // Initialize on first submitted frame.
-    if (!context->video_ts_frame_num_set) {
-        uint64_t first_index = 0;
-        if (c64_source_on_wifi(context) &&
-            !c64_wifi_start_index(&context->wifi_picture_start, frame_num, 1, arrival_ns, context->frame_interval_ns,
-                                  context->stream_start_ns, &first_index)) {
+    struct c64_wifi_start *wifi_start = c64_source_on_wifi(context) ? &context->wifi_picture_start : NULL;
+    if (wifi_start && wifi_start->placed &&
+        c64_wifi_start_again(wifi_start, frame_num, arrival_ns, context->frame_interval_ns)) {
+        context->wifi_sound_start.set = context->wifi_sound_start.placed = false;
+    }
+    if (wifi_start && !wifi_start->placed) {
+        uint64_t index = 0;
+        if (!c64_wifi_start_index(wifi_start, frame_num, 1, arrival_ns, context->frame_interval_ns,
+                                  context->stream_start_ns, &index)) {
             return 0;
         }
+        const uint64_t next = context->video_ts_frame_num_set ? context->video_frame_index + 1 : 0;
         context->last_video_ts_frame_num = frame_num;
         context->video_ts_frame_num_set = true;
-        context->video_frame_index = first_index;
+        context->video_frame_index = index > next ? index : next;
+    } else if (!context->video_ts_frame_num_set) { // Initialize on first submitted frame.
+        context->last_video_ts_frame_num = frame_num;
+        context->video_ts_frame_num_set = true;
+        context->video_frame_index = 0;
     } else {
         // Map observed 16-bit frame numbers to a monotonic frame_index.
         // Rules:
@@ -1444,15 +1455,9 @@ static void c64_finish_frame(struct c64_source *context, uint64_t capture_time)
 
 // The device leaves frames out over Wi-Fi, by choice (frame interval) or when
 // the link cannot carry them all. Keeps the AVI as long as the WAV.
-static void c64_record_wifi_repeats(struct c64_source *context, uint16_t frame_num)
+static void c64_record_wifi_repeats(struct c64_source *context, uint64_t missing)
 {
-    uint64_t index = 0;
-    if (!context->record_video || !context->video_ts_frame_num_set || !c64_source_on_wifi(context) ||
-        !c64_predict_video_timestamp_for_frame(context, frame_num, &index, NULL)) {
-        return;
-    }
-    const uint64_t missing = index - context->video_frame_index - 1;
-    if (missing > 0 && missing <= C64_WIFI_RECORD_MAX_REPEATS) {
+    if (context->record_video && c64_source_on_wifi(context) && missing > 0 && missing <= C64_WIFI_RECORD_MAX_REPEATS) {
         c64_video_record_repeats(context, (uint32_t)missing);
     }
 }
