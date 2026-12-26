@@ -259,7 +259,12 @@ static bool test_owned_ports(void)
 
 int main(void)
 {
-#ifndef _WIN32
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        return 1;
+    }
+#else
     char root[] = "/tmp/c64-device-scan-test-XXXXXX";
     if (!mkdtemp(root)) {
         return 1;
