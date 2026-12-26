@@ -2279,7 +2279,7 @@ void c64_update(void *data, obs_data_t *settings)
         os_atomic_set_long(&context->link_device_changed, 1);
         context->wifi_sender_ip = 0;
         context->handover_sound_senders = context->sound_senders;
-        context->sound_senders.rule = C64_SOUND_SILENT;
+        (void)os_atomic_set_long(&context->sound_senders.rule, C64_SOUND_SILENT);
     }
     if (new_obs_ip) {
         strncpy(context->obs_ip_address, new_obs_ip, sizeof(context->obs_ip_address) - 1);

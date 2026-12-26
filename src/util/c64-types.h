@@ -268,11 +268,11 @@ struct c64_source {
     // Network
     socket_t video_socket;
     socket_t audio_socket;
-    c64_link_t socket_link;   // link whose ports they have; set before the receivers start
-    uint32_t socket_ports[2]; // the ports of picture and sound, 0 while closed
-    socket_t held_sockets[2]; // bound for the next start, see c64_link_hold_ports
-    uint32_t held_ports[2];   // 0 for none
-    uint64_t sound_from_ns;   // earlier sound is not played, see c64_ports_quiet_until
+    c64_link_t socket_link;          // link whose ports they have; set before the receivers start
+    uint32_t socket_ports[2];        // the ports of picture and sound, 0 while closed
+    socket_t held_sockets[2];        // bound for the next start, see c64_link_hold_ports
+    uint32_t held_ports[2];          // 0 for none
+    volatile uint64_t sound_from_ns; // earlier sound is not played, see c64_ports_quiet_until
     socket_t control_socket;
     pthread_t video_thread;
     pthread_t video_processor_thread;

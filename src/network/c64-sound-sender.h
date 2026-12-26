@@ -18,6 +18,7 @@ See <https://www.gnu.org/licenses/> for details.
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <util/threading.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,8 +35,8 @@ typedef enum {
  * address keeps its meaning, so no mixture of old and new words is wrong. */
 struct c64_sound_senders {
     volatile long rule;
-    volatile uint32_t wired_ip; /* source of our wired sound, 0 for none (network byte order) */
-    volatile uint32_t wifi_ip;  /* source of our Wi-Fi sound */
+    volatile long wired_ip; /* source of our wired sound, 0 for none (network byte order) */
+    volatile long wifi_ip;  /* source of our Wi-Fi sound */
 };
 
 typedef enum {
@@ -51,17 +52,19 @@ typedef enum {
 static inline c64_sound_format_t c64_sound_format(const struct c64_sound_senders *senders, c64_link_t port,
                                                   uint32_t wifi_sender, uint32_t sender)
 {
-    const long rule = senders->rule;
+    const long rule = os_atomic_load_long(&senders->rule);
+    const uint32_t wired_ip = (uint32_t)os_atomic_load_long(&senders->wired_ip);
+    const uint32_t wifi_ip = (uint32_t)os_atomic_load_long(&senders->wifi_ip);
     if (rule == C64_SOUND_SILENT || !sender) {
         return C64_SOUND_NONE;
     }
     if (port == C64_LINK_WIFI) {
-        return sender == senders->wifi_ip ? C64_SOUND_PACKED : C64_SOUND_NONE;
+        return sender == wifi_ip ? C64_SOUND_PACKED : C64_SOUND_NONE;
     }
-    if (port == C64_LINK_NONE && sender == senders->wifi_ip) {
+    if (port == C64_LINK_NONE && sender == wifi_ip) {
         return C64_SOUND_PACKED;
     }
-    if (sender == senders->wired_ip) {
+    if (sender == wired_ip) {
         return C64_SOUND_PLAIN;
     }
     if (rule == C64_SOUND_LISTED || sender == wifi_sender) {

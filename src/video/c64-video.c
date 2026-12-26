@@ -988,7 +988,7 @@ static void c64_video_take_wifi_packet(struct c64_source *context, struct c64_wi
         // A receive-only source: the mark of the picture tells what the sound of this sender is.
         context->wifi_sender_ip = sender->sin_addr.s_addr;
         if (os_atomic_load_long(&context->sound_senders.rule) == C64_SOUND_UNPROVEN) {
-            context->sound_senders.wifi_ip = sender->sin_addr.s_addr;
+            (void)os_atomic_set_long(&context->sound_senders.wifi_ip, (long)sender->sin_addr.s_addr);
         }
     }
     c64_video_note_received(context, received, packet_time);

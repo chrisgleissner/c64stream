@@ -408,18 +408,18 @@ bool c64_link_may_clean_up(struct c64_source *context)
 // Nobody is heard until the list names the sender again.
 static void c64_link_silence_sound(struct c64_source *context)
 {
-    context->sound_senders.rule = C64_SOUND_SILENT;
-    context->sound_senders.wired_ip = 0;
-    context->sound_senders.wifi_ip = 0;
+    (void)os_atomic_set_long(&context->sound_senders.rule, C64_SOUND_SILENT);
+    (void)os_atomic_set_long(&context->sound_senders.wired_ip, 0);
+    (void)os_atomic_set_long(&context->sound_senders.wifi_ip, 0);
 }
 
 static void c64_link_hear(struct c64_source *context, c64_sound_rule_t rule, uint32_t wired_ip, uint32_t wifi_ip)
 {
     pthread_mutex_lock(&context->config_mutex);
     if (!os_atomic_load_long(&context->link_device_changed)) { // else these are the senders of the previous device
-        context->sound_senders.wired_ip = wired_ip;
-        context->sound_senders.wifi_ip = wifi_ip;
-        context->sound_senders.rule = rule;
+        (void)os_atomic_set_long(&context->sound_senders.wired_ip, (long)wired_ip);
+        (void)os_atomic_set_long(&context->sound_senders.wifi_ip, (long)wifi_ip);
+        (void)os_atomic_set_long(&context->sound_senders.rule, rule);
     }
     pthread_mutex_unlock(&context->config_mutex);
 }
@@ -1254,7 +1254,7 @@ void c64_link_retry_sound(struct c64_source *context, const char *host, uint32_t
             context->sound_retry_at_ns = 0; // another receiver has it and keeps it
             return;
         }
-        if (context->sound_senders.rule == C64_SOUND_SILENT &&
+        if (os_atomic_load_long(&context->sound_senders.rule) == C64_SOUND_SILENT &&
             c64_link_hear_listed(context, streams, count, active == C64_LINK_WIFI, to)) {
             c64_link_look_for_sound_later(context);
             return; // it runs and was not heard

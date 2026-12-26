@@ -257,9 +257,11 @@ static void set_link(long link, enum knowledge knowledge)
     os_atomic_set_long(&g_ctx->active_link, link);
     g_ctx->socket_link = (c64_link_t)link;
     g_ctx->wifi_sender_ip = knowledge == LISTED ? inet_addr(WIFI) : 0;
-    g_ctx->sound_senders.wired_ip = knowledge == LISTED && link == C64_LINK_ETHERNET ? inet_addr(WIRED) : 0;
-    g_ctx->sound_senders.wifi_ip = knowledge == LISTED && link == C64_LINK_WIFI ? inet_addr(WIFI) : 0;
-    g_ctx->sound_senders.rule = rules[knowledge];
+    (void)os_atomic_set_long(&g_ctx->sound_senders.wired_ip,
+                             (long)(knowledge == LISTED && link == C64_LINK_ETHERNET ? inet_addr(WIRED) : 0));
+    (void)os_atomic_set_long(&g_ctx->sound_senders.wifi_ip,
+                             (long)(knowledge == LISTED && link == C64_LINK_WIFI ? inet_addr(WIFI) : 0));
+    (void)os_atomic_set_long(&g_ctx->sound_senders.rule, rules[knowledge]);
 }
 
 static void start_threads(void)
@@ -577,8 +579,8 @@ static void restarts_and_other_devices(void)
         stop_threads();
         start_threads();
         set_link(C64_LINK_ETHERNET, round % 3 ? OLD_FIRMWARE : LISTED);
-        g_ctx->handover_sound_senders.wifi_ip = inet_addr(WIFI);
-        g_ctx->handover_sound_senders.rule = C64_SOUND_LISTED;
+        (void)os_atomic_set_long(&g_ctx->handover_sound_senders.wifi_ip, (long)inet_addr(WIFI));
+        (void)os_atomic_set_long(&g_ctx->handover_sound_senders.rule, C64_SOUND_LISTED);
         g_ctx->expected_peer_ip_set = true;
         g_ctx->expected_peer_ip = inet_addr(round % 3 ? OTHER : WIRED);
         g_ctx->expected_peer_alt_ip_set = false;
@@ -605,7 +607,7 @@ static void late_sound_from_the_same_address_is_silent(void)
     set_up();
     for (int round = 0; round < 10; round++) {
         set_link(C64_LINK_WIFI, LISTED);
-        g_ctx->sound_senders.wifi_ip = inet_addr(WIRED);
+        (void)os_atomic_set_long(&g_ctx->sound_senders.wifi_ip, (long)inet_addr(WIRED));
         for (int n = 0; n < 200; n++) {
             tick();
             send_block(0, false, false);
