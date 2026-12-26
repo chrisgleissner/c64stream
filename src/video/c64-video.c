@@ -1311,7 +1311,7 @@ static uint64_t c64_calculate_ideal_timestamp(struct c64_source *context, uint16
     if (wifi_start && !wifi_start->placed) {
         uint64_t index = 0;
         if (!c64_wifi_start_index(wifi_start, frame_num, 1, arrival_ns, context->frame_interval_ns,
-                                  context->stream_start_ns, &index)) {
+                                  c64_wifi_origin_ns(context), &index)) {
             return 0;
         }
         const uint64_t next = context->video_ts_frame_num_set ? context->video_frame_index + 1 : 0;

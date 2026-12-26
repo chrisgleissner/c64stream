@@ -143,6 +143,19 @@ static inline bool c64_source_on_wifi(const struct c64_source *context)
     return active == C64_LINK_WIFI || (active == C64_LINK_NONE && context->wifi_sender_ip != 0);
 }
 
+/* Lost sound is known, and filled, only when the next block arrives, and a pause
+ * of the network delays both streams. So OBS gets picture and sound of the Wi-Fi
+ * stream with times this far ahead, beside the time they spend in the network
+ * buffer. Without it the mixer has already played silence in place of a filled
+ * block. */
+#define C64_WIFI_RESERVE_NS 70000000ULL
+
+/** The start of the shared timeline for c64-wifi-start.h, with that reserve. */
+static inline uint64_t c64_wifi_origin_ns(const struct c64_source *context)
+{
+    return context->stream_start_ns - C64_WIFI_RESERVE_NS - context->buffer_delay_ms * 1000000ULL;
+}
+
 /** Whether a packet is one of the wired picture. Another encoding cannot be shown. */
 static inline bool c64_video_packet_is_wired(const uint8_t *packet, size_t size)
 {

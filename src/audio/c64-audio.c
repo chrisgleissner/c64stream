@@ -482,7 +482,7 @@ void c64_process_audio_packet(struct c64_source *context, const uint8_t *audio_d
     const enum c64_audio_seq_action action =
         c64_source_on_wifi(context)
             ? c64_wifi_sound_advance(&context->audio_timeline, &context->wifi_sound_start, &context->wifi_picture_start,
-                                     packet_seq, timestamp_ns, context->audio_interval_ns, context->stream_start_ns,
+                                     packet_seq, timestamp_ns, context->audio_interval_ns, c64_wifi_origin_ns(context),
                                      now_slot, &packet_index, &conceal_gap)
             : c64_audio_timeline_advance(&context->audio_timeline, packet_seq, now_slot, &packet_index, &conceal_gap);
     if (action == C64_AUDIO_SEQ_DROP) {
