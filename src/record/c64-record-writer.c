@@ -19,6 +19,7 @@ struct c64_record_write_node {
     struct c64_record_write_node *next;
     enum c64_record_write_stream stream;
     size_t size;
+    uint32_t copies; /* times the data is written */
     uint8_t data[];
 };
 
@@ -63,7 +64,27 @@ static void *c64_record_writer_thread(void *opaque)
         pthread_mutex_unlock(&writer->mutex);
 
         FILE *file = node->stream == C64_RECORD_WRITE_AUDIO ? context->audio_file : context->video_file;
-        const size_t written = file ? fwrite(node->data, 1, node->size, file) : 0;
+        size_t written = 0;
+        for (uint32_t i = 0; file && i < node->copies; i++) {
+            written = fwrite(node->data, 1, node->size, file);
+            if (written != node->size) {
+                break;
+            }
+            if (node->stream != C64_RECORD_WRITE_VIDEO) {
+                continue;
+            }
+            /* C64STR-034 crash-recovery cadence, moved onto the writer thread:
+             * refresh dwTotalFrames / RIFF size about once per second so a hard
+             * crash leaves a recoverable AVI, WITHOUT putting the periodic
+             * fseek+fwrite back on the packet-processing thread. The writer is
+             * the sole owner of video_file, so the in-place patch is race-free;
+             * the count reflects frames actually flushed to disk. avi_segment_fps
+             * is stable while the writer runs (a roll stops the writer first). */
+            writer->video_frames_written++;
+            if (c64_avi_should_update_header((long)writer->video_frames_written, context->avi_segment_fps)) {
+                (void)c64_avi_patch_header_inplace(file, writer->video_frames_written);
+            }
+        }
         if (written != node->size) {
             record_write_drop(context);
             C64_LOG_WARNING("" RECORD_LOG_PREFIX " Background recording write failed (%zu/%zu bytes)", written,
@@ -77,18 +98,6 @@ static void *c64_record_writer_thread(void *opaque)
                 old_total = os_atomic_load_long(&context->recorded_audio_samples);
                 new_total = old_total + frames;
             } while (!os_atomic_compare_swap_long(&context->recorded_audio_samples, old_total, new_total));
-        } else {
-            /* C64STR-034 crash-recovery cadence, moved onto the writer thread:
-             * refresh dwTotalFrames / RIFF size about once per second so a hard
-             * crash leaves a recoverable AVI, WITHOUT putting the periodic
-             * fseek+fwrite back on the packet-processing thread. The writer is
-             * the sole owner of video_file, so the in-place patch is race-free;
-             * the count reflects frames actually flushed to disk. avi_segment_fps
-             * is stable while the writer runs (a roll stops the writer first). */
-            writer->video_frames_written++;
-            if (c64_avi_should_update_header((long)writer->video_frames_written, context->avi_segment_fps)) {
-                (void)c64_avi_patch_header_inplace(file, writer->video_frames_written);
-            }
         }
         free(node);
     }
@@ -146,8 +155,8 @@ void c64_record_writer_stop(struct c64_source *context)
     context->record_writer = NULL;
 }
 
-bool c64_record_writer_enqueue(struct c64_source *context, enum c64_record_write_stream stream, const uint8_t *data,
-                               size_t size)
+static bool record_writer_enqueue_copies(struct c64_source *context, enum c64_record_write_stream stream,
+                                         const uint8_t *data, size_t size, uint32_t copies)
 {
     struct c64_record_writer *writer = context ? context->record_writer : NULL;
     if (!writer || !data || size == 0) {
@@ -162,6 +171,7 @@ bool c64_record_writer_enqueue(struct c64_source *context, enum c64_record_write
     node->next = NULL;
     node->stream = stream;
     node->size = size;
+    node->copies = copies;
     memcpy(node->data, data, size);
 
     pthread_mutex_lock(&writer->mutex);
@@ -184,7 +194,14 @@ bool c64_record_writer_enqueue(struct c64_source *context, enum c64_record_write
     return true;
 }
 
-bool c64_record_writer_enqueue_avi_frame(struct c64_source *context, const uint8_t *bgr, size_t frame_size)
+bool c64_record_writer_enqueue(struct c64_source *context, enum c64_record_write_stream stream, const uint8_t *data,
+                               size_t size)
+{
+    return record_writer_enqueue_copies(context, stream, data, size, 1);
+}
+
+bool c64_record_writer_enqueue_avi_frame(struct c64_source *context, const uint8_t *bgr, size_t frame_size,
+                                         uint32_t copies)
 {
     const size_t padded = frame_size + (frame_size & 1U);
     const size_t size = 8U + padded;
@@ -200,7 +217,7 @@ bool c64_record_writer_enqueue_avi_frame(struct c64_source *context, const uint8
     if (frame_size & 1U) {
         chunk[8 + frame_size] = 0;
     }
-    const bool queued = c64_record_writer_enqueue(context, C64_RECORD_WRITE_VIDEO, chunk, size);
+    const bool queued = record_writer_enqueue_copies(context, C64_RECORD_WRITE_VIDEO, chunk, size, copies);
     free(chunk);
     return queued;
 }

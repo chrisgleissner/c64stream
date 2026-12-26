@@ -99,6 +99,9 @@ void c64_video_update_avi_header(FILE *file, uint32_t frame_count, uint32_t audi
 void c64_video_convert_rgba_to_bgr24(uint32_t *rgba_buffer, uint8_t *bgr_buffer, uint32_t width, uint32_t height);
 void c64_video_start_recording(struct c64_source *context);
 void c64_video_record_frame(struct c64_source *context, uint32_t *frame_buffer);
+/* Records the last recorded frame `copies` more times, for frames that a Wi-Fi
+ * stream leaves out: the AVI has a fixed frame rate. */
+void c64_video_record_repeats(struct c64_source *context, uint32_t copies);
 void c64_video_stop_recording(struct c64_source *context);
 
 #endif // C64_RECORD_VIDEO_H

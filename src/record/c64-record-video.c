@@ -368,7 +368,7 @@ void c64_video_record_frame(struct c64_source *context, uint32_t *frame_buffer)
             }
         }
 
-        if (c64_record_writer_enqueue_avi_frame(context, bgr_buffer, frame_size)) {
+        if (c64_record_writer_enqueue_avi_frame(context, bgr_buffer, frame_size, 1)) {
             long new_frame_count = os_atomic_inc_long(&context->recorded_frames);
             context->avi_segment_frames++;
             context->avi_segment_bytes += chunk_bytes;
@@ -387,6 +387,32 @@ void c64_video_record_frame(struct c64_source *context, uint32_t *frame_buffer)
         C64_LOG_ERROR("" RECORD_LOG_PREFIX " Failed to allocate BGR conversion buffer");
     }
 
+    pthread_mutex_unlock(&context->recording_mutex);
+}
+
+void c64_video_record_repeats(struct c64_source *context, uint32_t copies)
+{
+    if (!copies || !context->record_video || !context->video_file || !context->bgr_frame_buffer ||
+        pthread_mutex_lock(&context->recording_mutex) != 0) {
+        return;
+    }
+    const uint32_t width = context->avi_segment_width;
+    const uint32_t height = context->avi_segment_height;
+    const uint64_t frame_bytes = (uint64_t)width * height * 3;
+    const uint64_t chunk_bytes = 8 + frame_bytes + (frame_bytes & 1);
+    // Without a frame in this segment there is nothing to repeat. A segment
+    // that is nearly full stays below its limit: the next frame opens a new one.
+    if (context->avi_segment_frames > 0 &&
+        !c64_avi_segment_needs_rollover(width, height, context->avi_segment_fps, context->avi_segment_frames,
+                                        context->avi_segment_bytes, width, height, context->avi_segment_fps,
+                                        chunk_bytes * copies, C64_AVI_SEGMENT_LIMIT_BYTES) &&
+        c64_record_writer_enqueue_avi_frame(context, context->bgr_frame_buffer, (size_t)frame_bytes, copies)) {
+        for (uint32_t i = 0; i < copies; i++) {
+            os_atomic_inc_long(&context->recorded_frames);
+        }
+        context->avi_segment_frames += copies;
+        context->avi_segment_bytes += chunk_bytes * copies;
+    }
     pthread_mutex_unlock(&context->recording_mutex);
 }
 

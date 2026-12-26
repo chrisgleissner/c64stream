@@ -19,6 +19,8 @@ bool c64_record_writer_start(struct c64_source *context);
 void c64_record_writer_stop(struct c64_source *context);
 bool c64_record_writer_enqueue(struct c64_source *context, enum c64_record_write_stream stream, const uint8_t *data,
                                size_t size);
-bool c64_record_writer_enqueue_avi_frame(struct c64_source *context, const uint8_t *bgr, size_t frame_size);
+/* Writes the frame `copies` times; the queue holds it once. */
+bool c64_record_writer_enqueue_avi_frame(struct c64_source *context, const uint8_t *bgr, size_t frame_size,
+                                         uint32_t copies);
 
 #endif
