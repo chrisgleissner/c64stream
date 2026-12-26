@@ -192,6 +192,14 @@ static int fake_wifi_logged(fake_wifi_device_t *device, const char *text)
     return count;
 }
 
+static int fake_wifi_requests(fake_wifi_device_t *device)
+{
+    pthread_mutex_lock(&device->lock);
+    const int requests = device->requests;
+    pthread_mutex_unlock(&device->lock);
+    return requests;
+}
+
 static void fake_wifi_clear_log(fake_wifi_device_t *device)
 {
     pthread_mutex_lock(&device->lock);

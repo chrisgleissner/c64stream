@@ -245,7 +245,7 @@ static void worker(void)
         g_searches += c64_link_search_due(g_ctx);
         done = probe_only && c64_link_stream_is_healthy(g_ctx, VIDEO_DEST);
     }
-    if (!done && !g_ctx->retry_shutting_down) {
+    if (!done && !os_atomic_load_bool(&g_ctx->retry_shutting_down)) {
         const bool fresh = again || !g_ctx->streaming;
         if (!strstr(g_reachable, host)) {
             if (fresh) {
@@ -263,7 +263,7 @@ static void worker(void)
             }
         }
     }
-    if (!g_ctx->retry_shutting_down) {
+    if (!os_atomic_load_bool(&g_ctx->retry_shutting_down)) {
         c64_link_stop_unused(g_ctx);
     }
     c64_link_plan_check(g_ctx);
@@ -298,7 +298,7 @@ static void ethernet_is_used_without_any_wifi_request(void)
     assert(receives(FAKE_ETHERNET, FAKE_VIDEO, VIDEO_DEST));
     assert(receives(FAKE_ETHERNET, FAKE_AUDIO, AUDIO_DEST));
     // The same two requests as for a device without Wi-Fi streams.
-    assert(g_device.requests == 2);
+    assert(fake_wifi_requests(&g_device) == 2);
     tear_down();
 }
 
@@ -378,7 +378,7 @@ static void failures_are_told_apart(void)
         for (int attempt = 0; attempt < 5; attempt++) {
             assert(!start_streams());
         }
-        assert(g_device.requests == 0);
+        assert(fake_wifi_requests(&g_device) == 0);
         assert(g_refreshes == 1);
         // Later the device is asked again.
         g_ctx->stream_link.wifi_retry_at_ns = 0;
@@ -443,7 +443,7 @@ static void old_firmware_keeps_ethernet(void)
     fake_wifi_clear_log(&g_device);
     assert(start_streams());
     assert(status_is(C64_LINK_STATUS_ETHERNET));
-    assert(g_device.requests == 2);
+    assert(fake_wifi_requests(&g_device) == 2);
     tear_down();
 }
 
@@ -453,7 +453,7 @@ static void legacy_control_cannot_start_wifi(void)
     g_ctx->stream_control_transport = C64_STREAM_TRANSPORT_LEGACY;
     assert(!start_streams());
     assert(status_is(C64_LINK_STATUS_WIFI_NEEDS_REST));
-    assert(g_device.requests == 0);
+    assert(fake_wifi_requests(&g_device) == 0);
     tear_down();
 }
 
@@ -497,7 +497,7 @@ static void receive_only_source_sends_nothing(void)
     set_up();
     assert(c64_link_start_video(g_ctx, "0.0.0.0", 64, VIDEO_DEST, AUDIO_DEST));
     assert(c64_link_start_audio(g_ctx, "0.0.0.0", 64, AUDIO_DEST));
-    assert(g_device.requests == 0);
+    assert(fake_wifi_requests(&g_device) == 0);
     assert(g_ctx->active_link == C64_LINK_NONE);
     tear_down();
 }
@@ -828,7 +828,7 @@ static void only_the_own_stream_is_stopped(void)
     assert(receives(FAKE_WIFI, FAKE_AUDIO, ""));
     fake_wifi_clear_log(&g_device);
     c64_link_stop_streams(g_ctx); // once
-    assert(g_device.requests == 0);
+    assert(fake_wifi_requests(&g_device) == 0);
     assert(c64_link_stop_own_streams(NULL, true, true, VIDEO_DEST, AUDIO_DEST, NULL));
     tear_down();
 }
@@ -986,7 +986,7 @@ static void silent_ethernet_stays_when_wifi_is_refused(void)
     assert(g_ctx->active_link == C64_LINK_ETHERNET);
     fake_wifi_clear_log(&g_device);
     assert(!c64_link_update(g_ctx, HOST, VIDEO_DEST, AUDIO_DEST));
-    assert(g_device.requests == 0);
+    assert(fake_wifi_requests(&g_device) == 0);
     tear_down();
 }
 
@@ -1100,7 +1100,7 @@ static void ethernet_without_packets_does_not_take_over(void)
     FAKE_SET(&g_device, wired_status, 503);
     fake_wifi_clear_log(&g_device);
     assert(!c64_link_probe_ethernet(g_ctx));
-    assert(g_device.requests == 2);
+    assert(fake_wifi_requests(&g_device) == 2);
     tear_down();
 }
 
@@ -1219,7 +1219,7 @@ static void an_address_is_used_only_with_the_identity_of_the_device(void)
         assert(c64_link_select_host(g_ctx) == ours);
         c64_link_control_host(g_ctx, host, sizeof(host));
         assert(!strcmp(host, ours ? FAKE_WIFI_IP : HOST));
-        assert(g_device.requests == 0);
+        assert(fake_wifi_requests(&g_device) == 0);
         if (ours) {
             // Checked again at every run: the address goes back when it changes hands.
             snprintf(g_foreign, sizeof(g_foreign), "%s", FAKE_WIFI_IP);
@@ -1249,7 +1249,7 @@ static void a_device_that_does_not_answer_is_told(void)
     assert(g_scheduled == 1);
     fake_wifi_clear_log(&g_device);
     worker();
-    assert(text_is("LinkStatusEthernet") && g_device.requests == 0);
+    assert(text_is("LinkStatusEthernet") && fake_wifi_requests(&g_device) == 0);
     tear_down();
 
     set_up_with(C64_CONNECTION_ETHERNET);
@@ -1359,7 +1359,7 @@ static void a_failed_stop_is_repeated(void)
         if (i == 3) { // it never answers
             fake_wifi_clear_log(&g_device);
             run_for(600, true);
-            assert(g_device.requests == 5 && !g_ctx->wifi_started);
+            assert(fake_wifi_requests(&g_device) == 5 && !g_ctx->wifi_started);
             tear_down();
             continue;
         }
@@ -1374,7 +1374,7 @@ static void a_failed_stop_is_repeated(void)
         assert(receives(FAKE_WIFI, FAKE_AUDIO, "") && !g_ctx->wifi_started);
         fake_wifi_clear_log(&g_device);
         run_for(600, true);
-        assert(g_device.requests == 0);
+        assert(fake_wifi_requests(&g_device) == 0);
         tear_down();
     }
 }
@@ -1485,7 +1485,7 @@ static void send_wired_packets_if_they_arrive(void *opaque)
 static void pass_a_second(trouble_t *trouble)
 {
     static const char *const own[2] = {VIDEO_DEST, AUDIO_DEST};
-    const int before = g_device.requests;
+    const int before = fake_wifi_requests(&g_device);
     for (int tick = 0; tick < 20; tick++) {
         g_advanced_ns += S / 20;
         const uint64_t now = os_gettime_ns();
@@ -1515,17 +1515,17 @@ static void pass_a_second(trouble_t *trouble)
         }
     }
     memmove(trouble->window, trouble->window + 1, sizeof(trouble->window) - sizeof(trouble->window[0]));
-    trouble->window[9] = g_device.requests - before;
+    trouble->window[9] = fake_wifi_requests(&g_device) - before;
     int sum = 0;
     for (int i = 0; i < 10; i++) {
         sum += trouble->window[i];
     }
     trouble->most = sum > trouble->most ? sum : trouble->most;
+    pthread_mutex_lock(&g_device.lock);
     if (strlen(g_device.log) > sizeof(g_device.log) / 2) {
-        pthread_mutex_lock(&g_device.lock);
         g_device.log[0] = '\0';
-        pthread_mutex_unlock(&g_device.lock);
     }
+    pthread_mutex_unlock(&g_device.lock);
 }
 
 // After every kind of refusal of every request, with and without a picture, the
@@ -1904,7 +1904,7 @@ static void requests_check_their_arguments(void)
     assert(!c64_rest_stream_probe(NULL, VIDEO_DEST, NULL));
     assert(!c64_rest_stream_stop_wifi(NULL, false));
     assert(!c64_rest_stream_list(NULL, streams, 1, &count, NULL, NULL));
-    assert(g_device.requests == 0);
+    assert(fake_wifi_requests(&g_device) == 0);
     tear_down();
 }
 
