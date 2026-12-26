@@ -196,7 +196,8 @@ class E2EOrchestrator:
             if self.mock_server:
                 link = self.network_simulation.get('link')
                 if link:
-                    self.mock_server.enable_links(bool(link.get('ethernet', True)), WIFI_HOST)
+                    self.mock_server.enable_links(bool(link.get('ethernet', True)), WIFI_HOST,
+                                                  bool(link.get('discoverable', True)))
                     self.link_streams = LinkStreams(self.env, self.mock_server, self.format, self.frames,
                                                     self.network_simulation)
                 self.mock_server.start()

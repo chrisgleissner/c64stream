@@ -14,6 +14,8 @@ from .ftp import MockFtpServer
 
 logger = logging.getLogger(__name__)
 
+WIRED_HOST = "127.0.0.1"  # of a device with links
+
 class MockC64UServer:
     """Mock C64 Ultimate device. Always serves the legacy TCP control protocol
     on control_port (port 64 on real hardware); optionally also serves the
@@ -92,21 +94,57 @@ class MockC64UServer:
         # stream by link, e.g. ("wifi", "video").
         self.ethernet_up: Optional[bool] = None
         self.wifi_host = ""
+        self.wifi_discoverable = True
+        # Listeners of the wired address, which end while the cable is pulled.
+        self._wired_listeners: list[Any] = []
         self.receivers: dict[tuple[str, str], Tuple[str, int]] = {}
         self._link_lock = threading.Lock()
 
-    def enable_links(self, ethernet_up: bool, wifi_host: str) -> None:
+    def enable_links(self, ethernet_up: bool, wifi_host: str, wifi_discoverable: bool = True) -> None:
+        """The device answers at WIRED_HOST while the cable is plugged in, and at
+        wifi_host. Discovery does not find the latter unless wifi_discoverable."""
         self.ethernet_up = ethernet_up
         self.wifi_host = wifi_host
+        self.wifi_discoverable = wifi_discoverable
 
     def set_ethernet(self, up: bool) -> None:
-        """Plugs the cable in or pulls it, which ends the wired streams."""
+        """Plugs the cable in or pulls it, which ends the wired streams and
+        silences the wired address."""
         logger.info(f"🔌 Mock Ethernet cable {'plugged in' if up else 'pulled'}")
+        if up and not self._wired_listeners:
+            self._start_wired_listeners()
+        elif not up:
+            self._stop_wired_listeners()
         with self._link_lock:
             self.ethernet_up = up
             if not up:
                 self.receivers.pop(("ethernet", "video"), None)
                 self.receivers.pop(("ethernet", "audio"), None)
+
+    def _start_wired_listeners(self) -> None:
+        control = self._listen(WIRED_HOST, "wired")
+        rest = self._serve_rest(WIRED_HOST)
+        self._wired_listeners = [control.close, rest.shutdown, rest.server_close]
+
+    def _stop_wired_listeners(self) -> None:
+        for close in self._wired_listeners:
+            close()
+        self._wired_listeners = []
+
+    def _listen(self, host: str, label: str) -> socket.socket:
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((host, self.control_port))
+        listener.listen(5)
+        threading.Thread(target=self._socket_worker, args=(listener, label), name=f"mock-c64u-{label}",
+                         daemon=True).start()
+        return listener
+
+    def _serve_rest(self, host: str) -> ThreadingHTTPServer:
+        server = ThreadingHTTPServer((host, self.rest_port), self._build_rest_handler())
+        threading.Thread(target=server.serve_forever, args=(0.05,), name=f"mock-c64u-rest-{host}",
+                         daemon=True).start()
+        return server
 
     def _handle_link_request(self, stream: str, action: str, dest: Optional[str]) -> int:
         """Start or stop of a stream on a device with links; returns the HTTP status."""
@@ -129,7 +167,7 @@ class MockC64UServer:
     def _stream_list(self) -> list[dict[str, Any]]:
         with self._link_lock:
             return [{"stream": stream, "interface": link,
-                     "source_ip": self.wifi_host if link == "wifi" else "127.0.0.1",
+                     "source_ip": self.wifi_host if link == "wifi" else WIRED_HOST,
                      "ip": f"{host}:{port}", "stops_in_ms": 0}
                     for (link, stream), (host, port) in self.receivers.items()]
 
@@ -161,6 +199,14 @@ class MockC64UServer:
     def start(self):
         """Start the TCP control server, and the REST server if configured."""
         logger.info(f"Starting mock C64 Ultimate TCP server on port {self.control_port}")
+
+        if self.ethernet_up is not None:
+            self.running = True
+            self.server_socket = self._listen(self.wifi_host, "wifi")
+            self.rest_server = self._serve_rest(self.wifi_host)
+            if self.ethernet_up:
+                self._start_wired_listeners()
+            return True
 
         try:
             self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -220,6 +266,7 @@ class MockC64UServer:
     def stop(self):
         """Stop the TCP and REST servers."""
         self.running = False
+        self._stop_wired_listeners()
         if self.server_socket:
             try:
                 self.server_socket.close()
@@ -254,7 +301,7 @@ class MockC64UServer:
             except socket.timeout:
                 continue
             except Exception as e:
-                if self.running:
+                if self.running and sock.fileno() >= 0:  # closed when the cable is pulled
                     logger.error(f"TCP server ({label}) error: {e}")
                 break
 
@@ -430,7 +477,8 @@ class MockC64UServer:
                 path = urlparse(self.path)
                 if path.path == "/v1/info":
                     device = mock._device_for_host(self.connection.getsockname()[0])
-                    if device is None:
+                    hidden = not mock.wifi_discoverable and self.connection.getsockname()[0] == mock.wifi_host
+                    if device is None or hidden:
                         self.send_error(404, "No device at this address")
                         return
                     self._send_json({

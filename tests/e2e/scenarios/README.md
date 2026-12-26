@@ -90,7 +90,7 @@ disable_pops: true
 | `palette_stability` | Verify palette colors don't drift over time                      |
 | `sharp_pixels`      | Verify pixel sharpness when effects disabled                     |
 | `script_status`     | Verify an auto-started C64Script completed successfully          |
-| `link_log`          | Verify the order of connections in the OBS log (`expected`)      |
+| `link_log`          | Verify the order of connections in the OBS log (`expected`, `lossless`, `other_address`) |
 
 ## Available Scenarios
 

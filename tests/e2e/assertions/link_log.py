@@ -18,7 +18,7 @@ class LinkLogAssertion(EffectAssertion):
     """Validate which links carried the stream, and in which order."""
 
     def __init__(self, thresholds: Optional[dict[str, float]] = None):
-        super().__init__("Link Log", {"expected": "", "lossless": False, **(thresholds or {})})
+        super().__init__("Link Log", {"expected": "", "lossless": False, "other_address": False, **(thresholds or {})})
 
     def verify(
         self, mp4_path: Path, properties: dict[str, Any], preset: PresetConfig, verbose: bool = False
@@ -38,8 +38,13 @@ class LinkLogAssertion(EffectAssertion):
         losses = re.findall(r"CONNECTION: (Wi-Fi lost [^.]*)", content) if self.thresholds["lossless"] else []
         if losses:
             message += f"; {losses[0]}"
+        # The device had to be reached at an address that is not the configured one.
+        found = "using the other address" in content or not self.thresholds["other_address"]
+        if not found:
+            message += "; the other address of the device was not used"
+        passed = links == expected and not losses and found
         return AssertionResult(
-            status=AssertionStatus.PASS if links == expected and not losses else AssertionStatus.FAIL,
+            status=AssertionStatus.PASS if passed else AssertionStatus.FAIL,
             name=self.name,
             message=message,
             details={"obs_log": str(obs_log_path)},

@@ -10,6 +10,7 @@ network_simulation:
   link:
     ethernet: false
 overrides:
+  c64_host: 127.0.0.2 # the Wi-Fi address; the wired one is silent without the cable
   stream_control_transport: 0 # Auto
   record_video: true
   record_audio: true

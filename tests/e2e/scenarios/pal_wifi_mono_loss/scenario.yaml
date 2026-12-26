@@ -15,6 +15,7 @@ network_simulation:
     channel_mode: mono
     sample_rate: 24000
 overrides:
+  c64_host: 127.0.0.2 # the Wi-Fi address; the wired one is silent without the cable
   stream_control_transport: 0 # Auto
   connection: 2 # Wi-Fi
   wifi_channel_mode: mono
