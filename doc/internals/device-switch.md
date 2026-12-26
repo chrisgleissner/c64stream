@@ -142,7 +142,8 @@ timeouts (when it is switched off or unreachable) delay the new picture.
 1. `c64_take_pending_device_transition` moves the previous device into the worker's
    `pending_stops` queue, clears the REST demotion state and retargets the source's REST client
    at the new device. A switch back to a device that is still queued removes it from the queue,
-   so its stop can never follow the new start.
+   so its stop can never follow the new start. The same applies when the new host is
+   [another address of the same device](wifi-streams.md#the-previous-device-at-another-address).
 2. `c64_start_streaming` runs with `start_is_device_switch` set:
    - a fast reachability check (`c64_test_connectivity_any`: REST port and control port connected
      concurrently, 250 ms) fails an unreachable target at once. The receivers are stopped and the
