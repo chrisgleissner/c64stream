@@ -192,6 +192,8 @@ Options:
   -i, --install              Install plugin to OBS after building
   -e, --e2e[=SCENARIO]       Run E2E tests after build and install (default: ntsc_default)
   -E, --e2e-scenarios        Run all E2E scenarios
+  -w, --windows-smoke[=ZIP]  Run the plugin in OBS for Windows under Wine (needs Docker), built from this
+                             source tree or taken from a Windows x64 package
   -R, --e2e-results          Regenerate E2E results README only
   -X, --no-xvfb              Run E2E tests without starting Xvfb
   -f, --fuzz[=SECONDS]       Run C64Script fuzzing (default: 60s)
@@ -211,6 +213,7 @@ Examples:
   $0 -f                              Build and run fuzzing for the default duration (60s)
   $0 -f=600                          Build and run fuzzing for 600 seconds
   RUN_FUZZ=1 FUZZ_TIME_SECONDS=30 $0 Build and run fuzzing for 30 seconds via env vars
+  $0 --windows-smoke                 Check on Linux that the plugin runs in OBS for Windows
   $0 -p macos -v                     Build for macOS with verbose output
 EOF
 }
@@ -1473,6 +1476,12 @@ main() {
             -E|--e2e-scenarios)
                 GENERATE_E2E_SCENARIOS=true
                 shift
+                ;;
+            -w|--windows-smoke)
+                exec "$(dirname "${BASH_SOURCE[0]}")/tests/libobs/windows/smoke.sh"
+                ;;
+            --windows-smoke=*)
+                exec "$(dirname "${BASH_SOURCE[0]}")/tests/libobs/windows/smoke.sh" "${1#--windows-smoke=}"
                 ;;
             -R|--e2e-results)
                 E2E_RESULTS_ONLY=true

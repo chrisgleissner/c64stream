@@ -25,6 +25,16 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Checkout Smoke Test 📥
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: tests/libobs
+
+      - name: Set Up Python 🐍
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
       - name: Download Plugin Artifact 📥
         uses: actions/download-artifact@v8
         with:
@@ -189,6 +199,20 @@ jobs:
           fi
 
           echo "✅ Plugin loaded successfully via dlopen"
+
+      # Loading the plugin does not run the code that creates a source (issue #153).
+      # Root may bind the ports 80 and 64 of the fake device at 127.0.0.1.
+      - name: Run Plugin in libobs 🎬
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          frameworks="/Applications/OBS.app/Contents/Frameworks"
+          contents="${HOME}/Library/Application Support/obs-studio/plugins/c64stream.plugin/Contents"
+          sudo env DYLD_FRAMEWORK_PATH="${frameworks}" DYLD_LIBRARY_PATH="${frameworks}" \
+            "$(python -c 'import sys; print(sys.executable)')" tests/libobs/smoke.py \
+            --libobs "${frameworks}/libobs.framework/Versions/A/libobs" \
+            --plugin "${contents}/MacOS/c64stream" \
+            --data "${contents}/Resources"
 
       - name: Smoke Test Summary 📊
         if: always()
