@@ -27,6 +27,8 @@ See <https://www.gnu.org/licenses/> for details.
 #include <string.h>
 #include <unistd.h>
 
+bool mutex_check_start(void); // mutex_check.c
+
 struct ui_task {
     obs_task_t run;
     void *param;
@@ -95,7 +97,7 @@ static bool start_obs(const char *plugin, const char *data, const char *config)
     }
     obs_set_ui_task_handler(queue_ui_task);
     return obs_reset_video(&video) == OBS_VIDEO_SUCCESS && obs_reset_audio(&audio) &&
-           obs_open_module(&module, plugin, data) == MODULE_SUCCESS && obs_init_module(module);
+           obs_open_module(&module, plugin, data) == MODULE_SUCCESS && mutex_check_start() && obs_init_module(module);
 }
 
 static void set_value(obs_data_t *settings, const char *key, const char *type, const char *value)

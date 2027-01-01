@@ -569,6 +569,8 @@ The project uses GitHub Actions for:
 2. **Code formatting** - clang-format 21+ compliance on all source files
 3. **Python unit tests** - Mock-based testing of script executor and network simulation
 4. **Cross-platform compatibility** - Windows (MSVC), Linux (GCC/Clang), macOS (Clang)
+5. **Running plugin** - The packaged plugin in an installed OBS Studio on Windows x64, Windows ARM64 and macOS
+   (see [Platform smoke test](#platform-smoke-test))
 
 **What CI does NOT validate (local testing only):**
 
@@ -589,6 +591,33 @@ cd tests/e2e && python3 -m pytest test_*.py -v
 ./build --e2e-scenarios --install
 ```
 
+### Platform smoke test
+
+`tests/libobs/smoke.py` loads the packaged plugin into the libobs of an installed OBS Studio and uses it like OBS does:
+it adds a source, opens its properties, receives picture and sound from a fake device on this computer, and closes the
+source while it streams. It does this for firmware without a REST API, without Wi-Fi streams, with Wi-Fi streams over
+Ethernet and over Wi-Fi, and for a device that is switched off. It needs only Python, no compiler and no window. It does
+not cover the user interface of OBS or the graphics output.
+
+| Platform                   | Where it runs                                                            |
+| -------------------------- | ------------------------------------------------------------------------ |
+| Windows x64, Windows ARM64 | CI (`windows-smoke-test.yaml`)                                           |
+| macOS                      | CI (`macos-smoke-test.yaml`), or the same command on a Mac               |
+| Windows x64, on Linux      | `./build --windows-smoke`, with Wine in a Docker container without network |
+
+```bash
+# Build this source tree with MinGW and run it with the published libraries of OBS for Windows
+./build --windows-smoke
+
+# Run a package of a release or of the CI, which is built with MSVC
+./build --windows-smoke=c64stream-1.3.0-windows-x64.zip
+```
+
+There is no local check for macOS on other systems, because Apple permits macOS in virtual machines only on a Mac.
+
+On Linux, a mutex that is used before its initialization works, but on Windows it crashes OBS. Therefore
+`tests/libobs/mutex_check.c` ends the other libobs tests when the plugin uses a mutex too early or too late.
+
 ### Test Coverage Summary
 
 | Test Type             | Location                           | CI  | Local | Purpose                             |
@@ -599,6 +628,7 @@ cd tests/e2e && python3 -m pytest test_*.py -v
 | E2E Full Validation   | `tests/e2e/e2e.sh`                 | ❌   | ✅     | End-to-end recording validation     |
 | Code Formatting       | All `.c`/`.h` files                | ✅   | ✅     | Style consistency                   |
 | Cross-platform Builds | CI matrix                          | ✅   | ⚠️     | Platform compatibility              |
+| Platform Smoke Test   | `tests/libobs/smoke.py`            | ✅   | ✅     | Plugin runs on Windows and macOS    |
 
 **Coverage philosophy:**
 

@@ -28,6 +28,16 @@ jobs:
       run:
         shell: pwsh
     steps:
+      - name: Checkout Smoke Test 📥
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: tests/libobs
+
+      - name: Set Up Python 🐍
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
       - name: Download Plugin Artifact 📥
         uses: actions/download-artifact@v8
         with:
@@ -200,3 +210,23 @@ jobs:
           Write-Output "✅ DLL initialization (DllMain) succeeds"
           Write-Output ""
           Write-Output "🎉 Smoke test PASSED - plugin is loadable in OBS environment!"
+
+      # Loading the DLL does not run the code that creates a source (issue #153).
+      - name: Run Plugin in libobs 🎬
+        timeout-minutes: 10
+        run: |
+          # The web service of the x64 runner has port 80, which the fake device needs.
+          if (Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue) {
+            netsh http show servicestate view=requestq
+            Stop-Service -Name W3SVC, WAS -Force -ErrorAction SilentlyContinue
+            if (Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue) {
+              net stop http /y
+            }
+          }
+
+          $plugin = "C:\ProgramData\obs-studio\plugins\c64stream"
+          python tests\libobs\smoke.py `
+            --libobs "${env:ProgramFiles}\obs-studio\bin\64bit\obs.dll" `
+            --plugin "$plugin\bin\64bit\c64stream.dll" `
+            --data "$plugin\data"
+          exit $LASTEXITCODE
