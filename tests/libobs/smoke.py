@@ -239,6 +239,12 @@ def main() -> int:
             print(f"FAILED: {type(error).__name__}: {error}", flush=True)
             os._exit(1)
         os._exit(0)  # without the shutdown of libobs, whose threads call back into Python
+    for port in (80, 64):
+        try:
+            socket.create_server((ADDRESS, port)).close()
+        except OSError as error:
+            print(f"The fake device needs port {port} of {ADDRESS}: {error}", flush=True)
+            return 2
     failed = []
     for firmware in FIRMWARE:  # a process each, so a crash is one failure
         command = [sys.executable, __file__, *sys.argv[1:], "--firmware", firmware]
