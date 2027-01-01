@@ -321,6 +321,34 @@ def a_busy_device_is_not_told_to_stop(obs: Obs) -> None:
     wait_for(lambda: new.streams() == WIRED and not old.streams(), "the third device in place of the second")
 
 
+def a_running_source_is_closed(obs: Obs) -> None:
+    """Sources are created and closed again, also while they stream. The mutex
+    check of source_host sees every mutex that is used too early or too late."""
+    device = Device("AAAA01", "127.0.0.2")
+
+    def send_pops() -> None:  # the measurement of picture against sound notes each one
+        while True:
+            device.wired_sound = struct.pack("<h", 20000) * 384
+            time.sleep(0.02)
+            device.wired_sound = bytes(768)
+            time.sleep(0.02)
+
+    threading.Thread(target=send_pops, daemon=True).start()
+    for old_firmware in (False, True):
+        device.list_status = 404 if old_firmware else 200
+        for _ in range(3):
+            obs.create(c64_host="127.0.0.2")
+            wait_for(lambda: device.streams() == WIRED, "stream")
+            time.sleep(1)
+            device.list_delay = 0.3  # the receivers go on while the source asks for the list
+            assert obs.do("close").startswith("closed")
+            device.list_delay = 0.0
+            # The discovery at the start holds the source for a moment.
+            wait_for(lambda: not device.streams(), "end of the stream")
+    obs.create(c64_host="127.0.0.2")
+    assert obs.do("close").startswith("closed")  # before the stream has started
+
+
 def holes(samples: "array.array[float]") -> list[float]:
     """The times, in seconds, of silence for 1 ms or more between sound."""
     loud = [i for i in range(0, len(samples) - 48, 48) if max(map(abs, samples[i:i + 48])) > 0.01]
@@ -363,6 +391,7 @@ CASES = [unsaved_settings_stay, find_devices_keeps_the_wifi_stream, a_silent_dev
          the_wifi_address_works_without_ident, no_packet_is_taken_for_one_of_the_other_link,
          one_address_for_both_links_is_enough, a_stream_in_use_is_never_interrupted,
          a_busy_device_is_not_told_to_stop,
+         a_running_source_is_closed,
          lost_sound_leaves_no_hole_in_the_mix]
 
 

@@ -4,8 +4,10 @@ if(NOT Python3_Interpreter_FOUND OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   return()
 endif()
 
-add_executable(source_host source_host.c)
-target_link_libraries(source_host PRIVATE OBS::libobs pthread m)
+# mutex_check.c replaces functions that the plugin calls, so they have to be exported.
+add_executable(source_host source_host.c mutex_check.c)
+target_link_libraries(source_host PRIVATE OBS::libobs pthread m dl)
+set_target_properties(source_host PROPERTIES ENABLE_EXPORTS ON)
 
 foreach(
   case
@@ -17,6 +19,7 @@ foreach(
   one_address_for_both_links_is_enough
   a_stream_in_use_is_never_interrupted
   a_busy_device_is_not_told_to_stop
+  a_running_source_is_closed
   lost_sound_leaves_no_hole_in_the_mix
 )
   add_test(

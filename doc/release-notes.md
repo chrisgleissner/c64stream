@@ -17,6 +17,10 @@
 - The sixth and later sources of a scene get other default ports than before.
 - The password of a device is no longer sent to other hosts that send video to OBS. A device with a password is
   recognised at its other address through its **Ultimate Ident Service**.
+- OBS on Windows no longer crashes when a C64 Stream source is added, which 1.3.0-rc1 did
+  ([#153](https://github.com/chrisgleissner/c64stream/issues/153)).
+- Closing a source while it streams with **Debug Logging** or the A/V sync recording on no longer uses a lock that has
+  already been destroyed.
 - The answers of the device to REST commands are no longer written to the standard output of OBS.
 
 ## 1.2.1

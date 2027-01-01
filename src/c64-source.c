@@ -1150,6 +1150,14 @@ void *c64_create(obs_data_t *settings, obs_source_t *source)
         return NULL;
     }
 
+    // Before any helper that reads or writes the configuration: on Windows, unlocking
+    // a mutex that is only zeroed crashes.
+    if (pthread_mutex_init(&context->config_mutex, NULL) != 0) {
+        C64_LOG_ERROR("Failed to initialize config mutex");
+        bfree(context);
+        return NULL;
+    }
+
     context->preserve_size = c64_effect_settings_resolve_preserve_size(settings, C64_SOURCE_SAVED_SETTING_KEYS,
                                                                        sizeof(C64_SOURCE_SAVED_SETTING_KEYS) /
                                                                            sizeof(C64_SOURCE_SAVED_SETTING_KEYS[0]));
@@ -1259,6 +1267,8 @@ void *c64_create(obs_data_t *settings, obs_source_t *source)
     context->frame_buffer = bmalloc(frame_size);
     if (!context->frame_buffer) {
         C64_LOG_ERROR("Failed to allocate frame buffer");
+        pthread_mutex_destroy(&context->config_mutex);
+        bfree(context);
         return NULL;
     }
     memset(context->frame_buffer, 0, frame_size);
@@ -1275,6 +1285,7 @@ void *c64_create(obs_data_t *settings, obs_source_t *source)
             bfree(context->bmp_row_buffer);
         if (context->bgr_frame_buffer)
             bfree(context->bgr_frame_buffer);
+        pthread_mutex_destroy(&context->config_mutex);
         bfree(context);
         return NULL;
     }
@@ -1288,17 +1299,7 @@ void *c64_create(obs_data_t *settings, obs_source_t *source)
     // Initialize mutexes (frame_mutex no longer needed for async video output)
     if (pthread_mutex_init(&context->assembly_mutex, NULL) != 0) {
         C64_LOG_ERROR("Failed to initialize assembly mutex");
-        bfree(context->frame_buffer);
-        bfree(context->bmp_row_buffer);
-        bfree(context->bgr_frame_buffer);
-        bfree(context);
-        return NULL;
-    }
-
-    // Initialize config mutex for thread-safe access to hostname/dns_server_ip/ip_address
-    if (pthread_mutex_init(&context->config_mutex, NULL) != 0) {
-        C64_LOG_ERROR("Failed to initialize config mutex");
-        pthread_mutex_destroy(&context->assembly_mutex);
+        pthread_mutex_destroy(&context->config_mutex);
         bfree(context->frame_buffer);
         bfree(context->bmp_row_buffer);
         bfree(context->bgr_frame_buffer);
@@ -1695,8 +1696,6 @@ void c64_destroy(void *data)
 
     C64_LOG_INFO("Destroying C64 Stream source");
 
-    c64_av_sync_cleanup(context);
-
     // Stop any background retry thread, including a completed joinable retry.
     // C64STR-001: latch retry_shutting_down under the same mutex so a video
     // processor thread that reaches c64_schedule_retry_task after this point
@@ -1789,7 +1788,8 @@ void c64_destroy(void *data)
     // Receive threads are gone: nothing can wake the palette worker now.
     c64_palette_follow_release(context);
 
-    // Cleanup resources
+    // Cleanup resources. All threads that use these mutexes have ended.
+    c64_av_sync_cleanup(context);
     pthread_mutex_destroy(&context->stream_start_mutex);
     pthread_mutex_destroy(&context->assembly_mutex);
     pthread_mutex_destroy(&context->config_mutex);
