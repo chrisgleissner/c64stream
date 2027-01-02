@@ -1,7 +1,7 @@
 # E2E Test Dependencies
 # Required for running Python unit tests and E2E validation
 
-numpy>=2.5.5
+numpy>=2.6.0
 opencv-python>=5.1.0.95
 Pillow>=13.0.0
 scipy>=1.18.1
